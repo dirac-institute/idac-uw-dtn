@@ -17,6 +17,42 @@ pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
 fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
 warn() { echo "  WARN: $1"; WARN=$((WARN + 1)); }
 
+# Directory on the backend used for write round-trips. Must be inside shire's
+# all.export path -- shire exports only /data/shire/rubin-data, so anything else
+# comes back as "Stating path is disallowed".
+SHIRE_TEST_DIR="${SHIRE_TEST_DIR:-/data/shire/rubin-data}"
+
+GSI_WRITE=0
+usage() {
+    cat <<'USAGE'
+Usage: verify.sh [--gsi-write]
+
+  --gsi-write   Additionally run a full client-to-backend write through the
+                proxy using a throwaway GSI credential.
+
+                This temporarily grafts a dev CA, a grid-mapfile and an extra
+                authfile rule into the container, so it briefly widens who the
+                proxy will accept. Everything is reverted afterwards and the
+                revert is itself checked.
+
+                It RESTARTS THE CONTAINER TWICE: xrootd reads the CA trust dir
+                and the grid-mapfile only at startup, so the credential cannot
+                be introduced -- or afterwards withdrawn -- without a restart.
+                Treat this as a maintenance-window operation, not something to
+                run against a node that is serving transfers.
+
+                Without this flag the backend write path is still exercised, via
+                SSS directly to shire, which mutates no configuration.
+USAGE
+}
+for arg in "$@"; do
+    case "$arg" in
+        --gsi-write) GSI_WRITE=1 ;;
+        -h|--help)   usage; exit 0 ;;
+        *)           echo "unknown argument: $arg" >&2; usage >&2; exit 2 ;;
+    esac
+done
+
 echo "=== Host Configuration ==="
 
 # Sysctl tuning applied
@@ -161,6 +197,58 @@ else
 fi
 
 echo ""
+echo "=== Backend Write Path (SSS to shire) ==="
+
+# This is the half that the container's uid change put at risk: the proxy runs
+# as astro-dtn (1725455) rather than xrootd (194), while shire's authfile grants
+# access to "u xrootd" only. It works because the SSS identity comes from the
+# keytab, not the process uid -- but that is worth proving on every deploy
+# rather than assuming.
+#
+# No configuration is mutated here. A dot-file is written under
+# $SHIRE_TEST_DIR, read back, compared and deleted.
+
+ORIGIN=$(podman exec "$CONTAINER" sed -n 's/^pss\.origin[[:space:]]\+//p' \
+         /etc/xrootd/xrootd-rohan.cfg 2>/dev/null | head -1 || true)
+if [ -z "$ORIGIN" ]; then
+    fail "could not read pss.origin from container config"
+else
+    TOKEN="dtn-verify-$(hostname -s)-$$-$(date +%s)"
+    TESTFILE="$SHIRE_TEST_DIR/.dtn-verify-$(hostname -s)-$$.txt"
+
+    SSS_PROBE='
+set -e
+ORIGIN="$1"; TESTFILE="$2"; TOKEN="$3"
+export XrdSecPROTOCOL=sss
+export XrdSecSSSKT=/etc/xrootd/auth/sss.keytab
+URL="xroot://xrootd@$ORIGIN/$TESTFILE"
+echo "$TOKEN" > /tmp/dtn-verify-src
+xrdcp -sf /tmp/dtn-verify-src "$URL"
+xrdcp -sf "$URL" /tmp/dtn-verify-dst
+xrdfs "xroot://xrootd@$ORIGIN" rm "$TESTFILE" >/dev/null
+cat /tmp/dtn-verify-dst
+rm -f /tmp/dtn-verify-src /tmp/dtn-verify-dst
+'
+    if SSS_OUT=$(podman exec "$CONTAINER" bash -c "$SSS_PROBE" _ \
+                 "$ORIGIN" "$TESTFILE" "$TOKEN" 2>&1 \
+                 | grep -v '^[[:space:]]*$' | tail -1) && [ "$SSS_OUT" = "$TOKEN" ]; then
+        pass "SSS write/read/delete round-trip to $ORIGIN"
+    else
+        fail "SSS round-trip to $ORIGIN failed: $SSS_OUT"
+    fi
+
+    # The round-trip deletes its own file; make sure that actually happened so a
+    # failed run cannot quietly litter the data store.
+    if podman exec "$CONTAINER" env XrdSecPROTOCOL=sss \
+         XrdSecSSSKT=/etc/xrootd/auth/sss.keytab \
+         xrdfs "xroot://xrootd@$ORIGIN" stat "$TESTFILE" >/dev/null 2>&1; then
+        fail "backend test file was left behind: $TESTFILE"
+    else
+        pass "backend test file cleaned up"
+    fi
+fi
+
+echo ""
 echo "=== Secrets / Bind Mounts ==="
 
 # Check that expected secret files are mounted into the container
@@ -207,6 +295,191 @@ if [ -n "$CERT_PATH" ]; then
     fi
 else
     fail "could not parse cert path from sec.protocol gsi line"
+fi
+
+if [ "$GSI_WRITE" -eq 1 ]; then
+echo ""
+echo "=== End-to-End GSI Write (--gsi-write) ==="
+
+# Drives a real client-to-backend write: GSI/TLS to the proxy, authorization
+# against the authfile, then SSS on to shire. We hold no LSST VOMS credentials,
+# so this mints a throwaway CA and client cert and authorizes it with a
+# temporary rule. That means it validates the *plumbing*, not the production
+# lsstddmopr VOMS template, which still needs a real credential holder.
+#
+# Everything grafted in lives in the container's writable layer and is reverted
+# below; the revert is installed as an EXIT trap so an interrupted run still
+# restores the proxy, and is separately verified afterwards.
+
+GSI_TESTFILE="$SHIRE_TEST_DIR/.dtn-verify-gsi-$(hostname -s)-$$.txt"
+GSI_TOKEN="dtn-verify-gsi-$(hostname -s)-$$-$(date +%s)"
+
+gsi_cleanup() {
+    podman exec --user root "$CONTAINER" bash -c '
+        for f in /etc/grid-security/certificates/*.signing_policy; do
+            [ -e "$f" ] || continue
+            grep -q "dtn-verify" "$f" 2>/dev/null || continue
+            rm -f "$f" "${f%.signing_policy}.0"
+        done
+        if [ -f /etc/grid-security/grid-mapfile.dtnverify-bak ]; then
+            mv -f /etc/grid-security/grid-mapfile.dtnverify-bak /etc/grid-security/grid-mapfile
+        elif [ -f /etc/grid-security/.dtnverify-nogridmap ]; then
+            rm -f /etc/grid-security/grid-mapfile /etc/grid-security/.dtnverify-nogridmap
+        fi
+        if [ -f /etc/xrootd/auth/authfile.dtnverify-bak ]; then
+            mv -f /etc/xrootd/auth/authfile.dtnverify-bak /etc/xrootd/auth/authfile
+        fi
+        rm -rf /tmp/dtn-verify-gsi
+    ' >/dev/null 2>&1 || true
+    # Removing the files is not enough: the running process still holds the dev
+    # CA and grid-mapfile it loaded at startup, so the trust is only actually
+    # withdrawn by restarting. Done here, inside the cleanup, so the EXIT trap
+    # withdraws it too if the run is interrupted.
+    podman restart "$CONTAINER" >/dev/null 2>&1 || true
+    sleep 8
+    podman exec "$CONTAINER" env XrdSecPROTOCOL=sss \
+        XrdSecSSSKT=/etc/xrootd/auth/sss.keytab \
+        xrdfs "xroot://xrootd@$ORIGIN" rm "$GSI_TESTFILE" >/dev/null 2>&1 || true
+}
+trap gsi_cleanup EXIT
+
+# Step 1, as the container's own user, so the working dir stays writable by the
+# client tools without any chown dance.
+GSI_MKCERTS=$(cat <<'EOS'
+set -e
+D=/tmp/dtn-verify-gsi
+rm -rf $D; mkdir -p $D; cd $D
+CA_SUBJ="/DC=org/DC=dtn-verify/CN=DTN Verify CA"
+CL_SUBJ="/DC=org/DC=dtn-verify/CN=dtn-verify-client"
+echo "$CA_SUBJ" > ca.subj
+echo "$CL_SUBJ" > cl.subj
+openssl genrsa -out ca.key 2048 2>/dev/null
+openssl req -x509 -new -key ca.key -sha256 -days 1 -out ca.crt -subj "$CA_SUBJ" \
+    -addext "basicConstraints=critical,CA:TRUE,pathlen:1" \
+    -addext "keyUsage=critical,keyCertSign,cRLSign" 2>/dev/null
+openssl genrsa -out client.key 2048 2>/dev/null
+chmod 600 client.key
+openssl req -new -key client.key -out client.csr -subj "$CL_SUBJ" 2>/dev/null
+openssl x509 -req -in client.csr -CA ca.crt -CAkey ca.key -CAcreateserial \
+    -out client.crt -days 1 -sha256 \
+    -extfile <(printf 'basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=clientAuth\n') 2>/dev/null
+openssl x509 -in ca.crt -noout -subject_hash
+EOS
+)
+
+# Step 2, as root, to install the CA into the trust dir and widen authz.
+GSI_INSTALL=$(cat <<'EOS'
+set -e
+TESTDIR="$1"
+D=/tmp/dtn-verify-gsi
+CA_SUBJ=$(cat $D/ca.subj)
+CL_SUBJ=$(cat $D/cl.subj)
+HASH=$(openssl x509 -in $D/ca.crt -noout -subject_hash)
+cp $D/ca.crt /etc/grid-security/certificates/$HASH.0
+cat > /etc/grid-security/certificates/$HASH.signing_policy <<POLICY
+access_id_CA      X509         '$CA_SUBJ'
+pos_rights        globus        CA:sign
+cond_subjects     globus       '"/DC=org/DC=dtn-verify/*"'
+POLICY
+if [ -f /etc/grid-security/grid-mapfile ]; then
+    cp /etc/grid-security/grid-mapfile /etc/grid-security/grid-mapfile.dtnverify-bak
+else
+    touch /etc/grid-security/.dtnverify-nogridmap
+fi
+printf '"%s" dtnverify\n' "$CL_SUBJ" > /etc/grid-security/grid-mapfile
+chmod 644 /etc/grid-security/grid-mapfile
+cp /etc/xrootd/auth/authfile /etc/xrootd/auth/authfile.dtnverify-bak
+grep -q '^u dtnverify ' /etc/xrootd/auth/authfile || \
+    echo "u dtnverify $TESTDIR rwildn" >> /etc/xrootd/auth/authfile
+EOS
+)
+
+# Step 3, back as the container user: mint a proxy and move a file through the
+# proxy to the backend and back.
+GSI_XFER=$(cat <<'EOS'
+set -e
+TESTFILE="$1"; TOKEN="$2"
+D=/tmp/dtn-verify-gsi
+export X509_CERT_DIR=/etc/grid-security/certificates
+export X509_USER_PROXY=$D/proxy.pem
+# We connect to localhost while the server certificate carries the real FQDN.
+CN=$(openssl x509 -in /etc/xrootd/certs/hostcert.pem -noout -subject \
+     | sed -n 's/.*CN *= *\([^,]*\).*/\1/p')
+export XrdSecGSISRVNAMES="$CN"
+[ -f "$X509_USER_PROXY" ] || xrdgsiproxy init -cert $D/client.crt -key $D/client.key \
+    -certdir /etc/grid-security/certificates -out "$X509_USER_PROXY" -valid 0:20 >/dev/null 2>&1
+echo "$TOKEN" > $D/src
+xrdcp -sf $D/src "xroot://localhost:1094/$TESTFILE"
+xrdcp -sf "xroot://localhost:1094/$TESTFILE" $D/dst
+xrdfs localhost:1094 rm "$TESTFILE" >/dev/null
+cat $D/dst
+EOS
+)
+
+if ! podman exec "$CONTAINER" bash -c "$GSI_MKCERTS" >/dev/null 2>&1; then
+    fail "could not generate throwaway GSI credentials in container"
+elif ! podman exec --user root "$CONTAINER" bash -c "$GSI_INSTALL" _ "$SHIRE_TEST_DIR" >/dev/null 2>&1; then
+    fail "could not install throwaway GSI credentials in container"
+else
+    pass "throwaway CA and client credential installed"
+
+    # xrootd reads the CA trust dir and grid-mapfile once, at startup, so the
+    # new credential is invisible until the process restarts. (acc.authrefresh
+    # would eventually pick up the authfile rule on its own, but not the
+    # identity mapping that rule keys on.)
+    echo "  ...restarting container so the credential is loaded"
+    podman restart "$CONTAINER" >/dev/null 2>&1 || true
+    sleep 8
+
+    GSI_OK=0
+    GSI_OUT=""
+    for _ in $(seq 1 5); do
+        if GSI_OUT=$(podman exec "$CONTAINER" bash -c "$GSI_XFER" _ \
+                     "$GSI_TESTFILE" "$GSI_TOKEN" 2>&1 \
+                     | grep -v '^[[:space:]]*$' | tail -1) \
+           && [ "$GSI_OUT" = "$GSI_TOKEN" ]; then
+            GSI_OK=1
+            break
+        fi
+        sleep 5
+    done
+
+    if [ "$GSI_OK" -eq 1 ]; then
+        pass "GSI client -> proxy -> shire write/read/delete round-trip"
+    else
+        fail "GSI round-trip failed: $GSI_OUT"
+    fi
+fi
+
+# Revert now rather than at exit, so the result of the revert can be checked.
+gsi_cleanup
+trap - EXIT
+
+LEAK=$(podman exec --user root "$CONTAINER" bash -c '
+    n=0
+    for f in /etc/grid-security/certificates/*.signing_policy; do
+        [ -e "$f" ] || continue
+        grep -q "dtn-verify" "$f" 2>/dev/null && n=$((n+1))
+    done
+    [ -f /etc/grid-security/grid-mapfile ] && grep -q dtnverify /etc/grid-security/grid-mapfile 2>/dev/null && n=$((n+1))
+    grep -q "^u dtnverify " /etc/xrootd/auth/authfile 2>/dev/null && n=$((n+1))
+    [ -d /tmp/dtn-verify-gsi ] && n=$((n+1))
+    echo $n' 2>/dev/null || echo 99)
+
+if [ "$LEAK" = "0" ]; then
+    pass "throwaway credentials and temporary authz rule removed"
+else
+    fail "$LEAK dev-credential artifact(s) STILL PRESENT in container -- inspect it"
+fi
+
+if podman exec "$CONTAINER" env XrdSecPROTOCOL=sss \
+     XrdSecSSSKT=/etc/xrootd/auth/sss.keytab \
+     xrdfs "xroot://xrootd@$ORIGIN" stat "$GSI_TESTFILE" >/dev/null 2>&1; then
+    fail "GSI test file was left behind: $GSI_TESTFILE"
+else
+    pass "GSI test file cleaned up"
+fi
+echo "  note: the container was restarted to withdraw the temporary credential"
 fi
 
 echo ""

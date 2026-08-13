@@ -16,11 +16,11 @@ sudo bash verify.sh
 
 | File | Role |
 |---|---|
-| `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall 1094/tcp, `/var/log/xrootd`, secret preflight. Idempotent. |
+| `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall 1094/tcp, the `astro-dtn` service account, `/var/log/xrootd`, secret preflight. Idempotent. |
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
-| `verify.sh` | 22 post-deploy checks. |
+| `verify.sh` | 24 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
 | `SECRETS.md` | What must exist on `/service/shire` and how to put it there. |
 
 ## Deliberate choices
@@ -66,13 +66,35 @@ Verified on rohan1:
   `/etc/grid-security/certificates`.
 - Authorization is enforced: an unauthorized DN gets `permission denied` rather
   than data, which is the correct response given `prod/authfile`.
-- **A full write through the proxy to shire.** Using a throwaway dev CA and
-  client certificate (since we hold no LSST credentials), a file was written
-  through `localhost:1094` to `/data/shire/rubin-data/`, read back byte-identical,
-  and then removed. The dev CA, grid-mapfile and temporary authfile entry lived
-  only in the container's writable layer and were reverted by recreating the
-  container; the test files were deleted from shire. See "backend identity" below
-  for the significant finding.
+- **A full write through the proxy to shire.** Both write tests are automated in
+  `verify.sh` — see below. See "backend identity" for the significant finding.
+
+### Write tests in verify.sh
+
+`verify.sh` runs a **backend write round-trip by default**: over SSS, straight to
+shire, it writes a dot-file under `/data/shire/rubin-data`, reads it back,
+compares the content, deletes it, and then confirms the deletion. It mutates no
+configuration and needs no restart, so it is safe on a production node. This is
+the check that proves the uid decision below did not break the backend.
+
+`verify.sh --gsi-write` additionally drives a **full client-to-backend write**:
+GSI/TLS to the proxy, authorization against the authfile, then SSS on to shire.
+Because we hold no LSST credentials it mints a throwaway CA and client
+certificate and authorizes them with a temporary `u dtnverify` rule.
+
+Two things to understand before using that flag:
+
+- **It restarts the container twice.** xrootd reads the CA trust directory and
+  the grid-mapfile only at startup, so the credential cannot be introduced — or
+  afterwards genuinely withdrawn — without a restart. Removing the files is not
+  sufficient; the running process keeps what it loaded. Treat it as a
+  maintenance-window operation.
+- **It briefly widens who the proxy accepts.** The rollback is installed as an
+  EXIT trap, so an interrupted run still reverts, and the script then verifies
+  the rollback and fails loudly if anything survived.
+
+Because that path authorizes via a temporary rule rather than the real
+`lsstddmopr` template, it validates the plumbing, not production authorization.
 
 ### Backend identity: why running as `astro-dtn` is safe
 

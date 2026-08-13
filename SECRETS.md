@@ -35,7 +35,8 @@ Two consequences:
        /service/shire/xrootd/certs/hostkey.pem
    ```
 
-   On a VM where `astro-dtn` has not been added to passwd yet, use the numeric
+   `init.sh` creates the `astro-dtn` account with these exact ids, so this works
+   on any VM that has been initialized. Before `init.sh` has run, use the numeric
    ids instead:
 
    ```bash

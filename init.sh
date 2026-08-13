@@ -107,6 +107,41 @@ else
 fi
 
 echo
+echo "== Service account =="
+# The container runs as this uid and /service/shire is owned by it. Not present
+# on a stock Rocky 9 image, and it must not be created with an arbitrary uid --
+# the numbers have to match what shire exports, or the bind-mounted secrets
+# become unreadable.
+DTN_USER="${DTN_USER:-astro-dtn}"
+
+if getent group "$DTN_GID" >/dev/null; then
+    have_group="$(getent group "$DTN_GID" | cut -d: -f1)"
+    if [ "$have_group" = "$DTN_USER" ]; then
+        echo "  ok   group $DTN_USER ($DTN_GID) exists"
+    else
+        warn "gid $DTN_GID belongs to group '$have_group', expected '$DTN_USER'"
+    fi
+else
+    groupadd -g "$DTN_GID" "$DTN_USER"
+    echo "  added group $DTN_USER ($DTN_GID)"
+fi
+
+if getent passwd "$DTN_UID" >/dev/null; then
+    have_user="$(getent passwd "$DTN_UID" | cut -d: -f1)"
+    if [ "$have_user" = "$DTN_USER" ]; then
+        echo "  ok   user $DTN_USER ($DTN_UID) exists"
+    else
+        warn "uid $DTN_UID belongs to user '$have_user', expected '$DTN_USER'"
+    fi
+else
+    # -M so no home directory is created: the home is the NFS share, which
+    # already exists and which root cannot write to anyway (root_squash).
+    useradd -u "$DTN_UID" -g "$DTN_GID" -M -d /service/shire -s /bin/bash \
+            -c "Astronomy DTN user" "$DTN_USER" 2>/dev/null
+    echo "  added user $DTN_USER ($DTN_UID)"
+fi
+
+echo
 echo "== Log directory =="
 mkdir -p "$LOG_DIR"
 chown "$DTN_UID:$DTN_GID" "$LOG_DIR"
