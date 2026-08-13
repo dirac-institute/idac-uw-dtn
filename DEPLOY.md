@@ -66,10 +66,45 @@ Verified on rohan1:
   `/etc/grid-security/certificates`.
 - Authorization is enforced: an unauthorized DN gets `permission denied` rather
   than data, which is the correct response given `prod/authfile`.
+- **A full write through the proxy to shire.** Using a throwaway dev CA and
+  client certificate (since we hold no LSST credentials), a file was written
+  through `localhost:1094` to `/data/shire/rubin-data/`, read back byte-identical,
+  and then removed. The dev CA, grid-mapfile and temporary authfile entry lived
+  only in the container's writable layer and were reverted by recreating the
+  container; the test files were deleted from shire. See "backend identity" below
+  for the significant finding.
 
-**Not validated, and not validatable here:** actual data flowing through the
-proxy to the shire backend, third-party copy, and adler32 checksums. All three
-require a DN authorized by `prod/authfile` — i.e. real LSST VOMS credentials,
-which we do not hold. The plumbing is configured and loads without error, but a
-credential holder needs to attempt a real transfer to confirm the path end to
-end. Until that happens, do not treat rohan1 as a drop-in replacement for rohan.
+### Backend identity: why running as `astro-dtn` is safe
+
+The container runs as uid 1725455 while bare-metal rohan runs xrootd as uid 194
+(`xrootd`), and shire's authfile grants access to exactly one identity:
+
+```
+u xrootd /data/shire/rubin-data a
+```
+
+That looked like it might break the backend. It does not. shire's log shows the
+containerized proxy authenticating as `login as xrootd` — the SSS identity comes
+from the keytab, not from the uid the process runs under. The write test above
+confirms this empirically.
+
+### shire's namespace
+
+shire exports only `/data/shire/rubin-data` (`all.export` in
+`xrootd-shire.cfg`); anything else, including the `@Service/rohan/data` path that
+NFS-mounts at `/service/shire`, returns "Stating path is disallowed". Paths used
+through the proxy must live under `/data/shire/rubin-data`.
+
+### Still unvalidated
+
+- **Real VOMS authorization.** GSI *authentication* succeeds without VOMS
+  attributes, but `prod/authfile` grants write only via the `lsstddmopr`
+  template, which requires VOMS org `lsst`, group `/lsst`, role `ddmopr`. The dev
+  certificate was authorized by a temporary `u devtest` rule instead, so the
+  template itself is untested. A real credential holder is still needed to
+  confirm the VOMS path.
+- **Third-party copy and adler32 checksums.** The helper scripts are installed
+  and the handlers load, but neither was exercised.
+
+Until the VOMS path is confirmed by a credential holder, do not treat rohan1 as a
+drop-in replacement for rohan.
