@@ -9,9 +9,13 @@ PASS=0
 FAIL=0
 WARN=0
 
-pass() { echo "  PASS: $1"; ((PASS++)); }
-fail() { echo "  FAIL: $1"; ((FAIL++)); }
-warn() { echo "  WARN: $1"; ((WARN++)); }
+# Note: these use $((x+1)) rather than ((x++)). The post-increment form
+# evaluates to the *old* value, so ((PASS++)) exits non-zero when the counter is
+# 0 -- which made the first pass() fall through to its `|| fail` branch and then
+# tripped `set -e`.
+pass() { echo "  PASS: $1"; PASS=$((PASS + 1)); }
+fail() { echo "  FAIL: $1"; FAIL=$((FAIL + 1)); }
+warn() { echo "  WARN: $1"; WARN=$((WARN + 1)); }
 
 echo "=== Host Configuration ==="
 
@@ -124,21 +128,36 @@ else
 fi
 
 # xrdfs query responds
-if command -v xrdfs >/dev/null 2>&1; then
-    XRDFS_OUT=$(xrdfs localhost:1094 query config version 2>&1)
-    if [ $? -eq 0 ] && [ -n "$XRDFS_OUT" ]; then
-        pass "xrdfs query config version: $XRDFS_OUT"
-    else
-        fail "xrdfs query failed: $XRDFS_OUT"
-    fi
+# The proxy is GSI-only (sec.protbind * gsi), so an unauthenticated query can
+# never succeed -- bare-metal rohan fails this the same way, with
+# "Auth failed: No protocols left to try". So mint a short-lived GSI proxy from
+# the host certificate and query with that, which exercises TLS, GSI auth and
+# the xrootd protocol together rather than just "the port answers".
+#
+# XrdSecGSISRVNAMES is needed because we connect to localhost while the server
+# certificate carries the host's real FQDN.
+#
+# The assignment goes inside the `if` so a failure is reported as a FAIL rather
+# than aborting the whole script under `set -e`.
+XRDFS_PROBE='
+set -e
+export X509_CERT_DIR=/etc/grid-security/certificates
+export X509_USER_PROXY=/tmp/verify-gsi-proxy.pem
+CN=$(openssl x509 -in /etc/xrootd/certs/hostcert.pem -noout -subject \
+     | sed -n "s/.*CN *= *\([^,]*\).*/\1/p")
+export XrdSecGSISRVNAMES="$CN"
+xrdgsiproxy init -cert /etc/xrootd/certs/hostcert.pem \
+    -key /etc/xrootd/certs/hostkey.pem \
+    -certdir /etc/grid-security/certificates \
+    -out "$X509_USER_PROXY" -valid 0:10 >/dev/null 2>&1
+xrdfs localhost:1094 query config version
+'
+# xrdfs prints a trailing blank line, so drop empty lines before taking the last.
+if XRDFS_OUT=$(podman exec "$CONTAINER" bash -c "$XRDFS_PROBE" 2>&1 | grep -v '^[[:space:]]*$' | tail -1) \
+   && [ -n "$XRDFS_OUT" ] && ! echo "$XRDFS_OUT" | grep -qiE 'error|fatal|fail'; then
+    pass "xrdfs query config version over TLS+GSI (from container): $XRDFS_OUT"
 else
-    # Try from inside the container
-    XRDFS_OUT=$(podman exec "$CONTAINER" xrdfs localhost:1094 query config version 2>&1)
-    if [ $? -eq 0 ] && [ -n "$XRDFS_OUT" ]; then
-        pass "xrdfs query config version (from container): $XRDFS_OUT"
-    else
-        fail "xrdfs query failed (from container): $XRDFS_OUT"
-    fi
+    fail "xrdfs query failed (from container): $XRDFS_OUT"
 fi
 
 echo ""

@@ -1,0 +1,38 @@
+# Production xrootd proxy for IDAC-UW DTN VMs.
+#
+#   podman compose -f compose.prod.yaml up -d --build
+#
+# Host networking is deliberate: the container binds the VM's 10G NIC directly
+# so there is no NAT or bridge in the data path. Access control is handled at
+# the VM/hypervisor layer, not here.
+#
+# Secrets are never baked into the image; they are bind-mounted read-only from
+# the /service/shire NFS share. See SECRETS.md for the expected layout.
+
+services:
+  xrootd-proxy:
+    build:
+      context: .
+      dockerfile: Dockerfile.prod
+      args:
+        DTN_UID: "${DTN_UID:-1725455}"
+        DTN_GID: "${DTN_GID:-2121725455}"
+    image: idac-uw-dtn/xrootd-proxy:latest
+    container_name: xrootd-proxy
+    hostname: "${DTN_FQDN:-rohan1.astro.washington.edu}"
+    network_mode: host
+    restart: unless-stopped
+    user: "${DTN_UID:-1725455}:${DTN_GID:-2121725455}"
+    labels:
+      idac.service: xrootd-proxy
+    volumes:
+      # Host certificate and key. Defaults to the fleet-wide InCommon IGTF cert
+      # (SANs cover rohan1..rohan5); point XROOTD_CERT_DIR at a per-host
+      # directory if a VM ever needs its own.
+      - "${XROOTD_CERT_DIR:-/service/shire/xrootd/certs}:/etc/xrootd/certs:ro"
+      # Shared secret for SSS auth to the shire backend.
+      - "${XROOTD_SECRETS_DIR:-/service/shire/xrootd}/auth/sss.keytab:/etc/xrootd/auth/sss.keytab:ro"
+      # Macaroon signing key.
+      - "${XROOTD_SECRETS_DIR:-/service/shire/xrootd}/macaroons/macaroon-secret:/etc/xrootd/macaroons/macaroon-secret:ro"
+      # Logs live on the host so they survive container replacement.
+      - "/var/log/xrootd:/var/log/xrootd:rw"
