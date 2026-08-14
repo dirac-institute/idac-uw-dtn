@@ -144,6 +144,18 @@ else
     fail "network mode: ${NET:-unknown} (expected host)"
 fi
 
+# The container's hostname is what shire records for connections from this
+# proxy. If DTN_FQDN was never set (no .env, i.e. init.sh not run from this
+# directory) the container claims a placeholder or, worse on a copied checkout,
+# another node's name -- and shire's logs then misattribute this host's traffic.
+CT_HOSTNAME=$(podman exec "$CONTAINER" hostname 2>/dev/null || true)
+HOST_FQDN=$(hostname -f 2>/dev/null || hostname)
+if [ "$CT_HOSTNAME" = "$HOST_FQDN" ]; then
+    pass "container hostname matches host FQDN ($CT_HOSTNAME)"
+else
+    fail "container hostname '$CT_HOSTNAME' != host FQDN '$HOST_FQDN' (run init.sh to write DTN_FQDN into .env, then recreate)"
+fi
+
 echo ""
 echo "=== XRootD Service ==="
 

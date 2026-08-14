@@ -10,6 +10,8 @@
 
 set -euo pipefail
 
+REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$REPO_DIR/.env"
 DTN_UID="${DTN_UID:-1725455}"
 DTN_GID="${DTN_GID:-2121725455}"
 SECRETS_DIR="${XROOTD_SECRETS_DIR:-/service/shire/xrootd}"
@@ -147,6 +149,26 @@ mkdir -p "$LOG_DIR"
 chown "$DTN_UID:$DTN_GID" "$LOG_DIR"
 chmod 0755 "$LOG_DIR"
 echo "  ok   $LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+echo
+echo "== Compose environment =="
+# compose.prod.yaml takes the container's hostname from DTN_FQDN, which podman
+# compose reads out of .env in the repo directory. It has to be *this* host's
+# FQDN: shire logs incoming proxy connections under it, so a shared or stale
+# value silently attributes this node's traffic to a different host. Writing it
+# here is what makes the repo host-agnostic -- nothing else in it is
+# per-machine.
+FQDN="$(hostname -f 2>/dev/null || hostname)"
+case "$FQDN" in
+    *.*) ;;
+    *)   warn "hostname '$FQDN' is not fully qualified; check DNS and /etc/hosts" ;;
+esac
+if [ -f "$ENV_FILE" ] && grep -q '^DTN_FQDN=' "$ENV_FILE"; then
+    sed -i "s|^DTN_FQDN=.*|DTN_FQDN=$FQDN|" "$ENV_FILE"
+else
+    echo "DTN_FQDN=$FQDN" >> "$ENV_FILE"
+fi
+echo "  ok   DTN_FQDN=$FQDN written to $ENV_FILE"
 
 echo
 echo "== Secrets =="
