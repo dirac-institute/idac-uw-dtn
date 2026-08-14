@@ -1,0 +1,3 @@
+= lsstddmopr o: lsst g: /lsst r: ddmopr
+x lsstddmopr /data/shire/rubin-data rwildn
+o lsst /data/shire/rubin-data rl

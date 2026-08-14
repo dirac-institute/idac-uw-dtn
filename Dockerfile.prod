@@ -1,0 +1,64 @@
+FROM docker.io/library/rockylinux:9
+
+# The DTN service account. Secrets live on the /service/shire NFS mount, which
+# is exported with root_squash and owned by this uid, so the xrootd process must
+# run as this uid to read them. Override at build time if the share changes.
+ARG DTN_UID=1725455
+ARG DTN_GID=2121725455
+ARG DTN_USER=astro-dtn
+
+# OSG 24 repo (same source as production rohan: priority=98, OSG-24 developer
+# GPG key) plus EPEL for voms/gfal2.
+RUN dnf install -y epel-release && \
+    dnf install -y https://repo.osg-htc.org/osg/24-main/osg-24-main-el9-release-latest.rpm && \
+    dnf clean all
+
+# XRootD proxy stack, matching the RPM set installed on rohan.
+RUN dnf install -y \
+        xrootd \
+        xrootd-server \
+        xrootd-client \
+        xrootd-libs \
+        xrootd-voms \
+        osg-ca-certs \
+        vo-client \
+        voms \
+        gfal2 \
+        gfal2-plugin-file \
+        gfal2-plugin-xrootd \
+        python3-gfal2 \
+        python3-gfal2-util \
+        gfal2-util-scripts \
+        openssl \
+        && dnf clean all
+
+# Service account and the directory layout production expects. Bind mounts land
+# on top of certs/, auth/sss.keytab and macaroons/ at runtime.
+RUN groupadd -g ${DTN_GID} ${DTN_USER} && \
+    useradd -u ${DTN_UID} -g ${DTN_GID} -M -s /sbin/nologin -d /var/lib/xrootd ${DTN_USER} && \
+    mkdir -p /etc/xrootd/certs /etc/xrootd/auth /etc/xrootd/macaroons \
+             /var/log/xrootd /var/run/xrootd /var/lib/xrootd && \
+    chown -R ${DTN_UID}:${DTN_GID} /var/log/xrootd /var/run/xrootd /var/lib/xrootd
+
+# Non-secret configuration from the repo. No secrets are baked into the image.
+COPY prod/xrootd-rohan.cfg   /etc/xrootd/xrootd-rohan.cfg
+COPY prod/authfile           /etc/xrootd/auth/authfile
+COPY prod/robots.txt         /etc/xrootd/robots.txt
+COPY prod/xroot-adler32.sh   /etc/xrootd/xroot-adler32.sh
+COPY prod/xrdcp-tpc.sh       /etc/xrootd/xrdcp-tpc.sh
+
+RUN chmod 0755 /etc/xrootd/xroot-adler32.sh /etc/xrootd/xrdcp-tpc.sh && \
+    chmod 0644 /etc/xrootd/xrootd-rohan.cfg /etc/xrootd/auth/authfile /etc/xrootd/robots.txt
+
+EXPOSE 1094
+
+USER ${DTN_UID}:${DTN_GID}
+
+# -n rohan keeps the instance name (and therefore log/pid naming) identical to
+# the bare-metal service unit xrootd@rohan.
+CMD ["/usr/bin/xrootd", \
+     "-l", "/var/log/xrootd/xrootd.log", \
+     "-c", "/etc/xrootd/xrootd-rohan.cfg", \
+     "-k", "fifo", \
+     "-s", "/var/run/xrootd/xrootd-rohan.pid", \
+     "-n", "rohan"]
