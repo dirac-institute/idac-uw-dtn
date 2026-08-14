@@ -109,6 +109,23 @@ else
 fi
 
 echo
+echo "== SSH hardening =="
+SSHD_CONF=/etc/ssh/sshd_config.d/00-dtn-hardening.conf
+cat > "$SSHD_CONF" <<'EOF'
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+EOF
+chmod 0600 "$SSHD_CONF"
+# sshd validates its own config; don't reload broken syntax.
+if sshd -t >/dev/null 2>&1; then
+    systemctl reload sshd >/dev/null 2>&1 \
+        && echo "  ok   password authentication disabled" \
+        || warn "could not reload sshd"
+else
+    warn "sshd config validation failed; check $SSHD_CONF"
+fi
+
+echo
 echo "== Service account =="
 # The container runs as this uid and /service/shire is owned by it. Not present
 # on a stock Rocky 9 image, and it must not be created with an arbitrary uid --
@@ -144,11 +161,77 @@ else
 fi
 
 echo
+echo "== SELinux =="
+if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
+    # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
+    # Relabel it as container_file_t so container_t can access it.
+    if ! semanage fcontext -l | grep -q '/var/log/xrootd'; then
+        semanage fcontext -a -t container_file_t '/var/log/xrootd(/.*)?'
+    fi
+    restorecon -Rv "$LOG_DIR" 2>/dev/null | sed 's/^/  /'
+    if [ "$(getenforce)" = "Permissive" ]; then
+        setenforce 1
+        sed -i 's/^SELINUX=permissive/SELINUX=enforcing/' /etc/selinux/config
+        echo "  ok   SELinux set to enforcing"
+    else
+        echo "  ok   SELinux already enforcing"
+    fi
+else
+    warn "SELinux is disabled; cannot enable at runtime (requires reboot)"
+fi
+
+echo
 echo "== Log directory =="
-mkdir -p "$LOG_DIR"
-chown "$DTN_UID:$DTN_GID" "$LOG_DIR"
-chmod 0755 "$LOG_DIR"
+mkdir -p "$LOG_DIR/rohan"
+chown "$DTN_UID:$DTN_GID" "$LOG_DIR" "$LOG_DIR/rohan"
+chmod 0755 "$LOG_DIR" "$LOG_DIR/rohan"
 echo "  ok   $LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+echo
+echo "== Fail2ban =="
+if ! command -v fail2ban-server >/dev/null; then
+    dnf install -y fail2ban fail2ban-firewalld
+else
+    echo "fail2ban already installed"
+fi
+
+install -m 0644 "$REPO_DIR/prod/fail2ban-filter-xrootd.conf" \
+    /etc/fail2ban/filter.d/xrootd.conf
+echo "  ok   xrootd filter installed"
+
+cat > /etc/fail2ban/jail.d/sshd.conf <<'EOF'
+[sshd]
+enabled = true
+maxretry = 5
+findtime = 600
+bantime = 3600
+EOF
+echo "  ok   sshd jail: 5 failures / 10 min = 1-hour ban"
+
+cat > /etc/fail2ban/jail.d/xrootd.conf <<'EOF'
+[xrootd]
+enabled = true
+filter = xrootd
+logpath = /var/log/xrootd/rohan/xrootd.log
+maxretry = 5
+findtime = 600
+bantime = 86400
+# DTN fleet public subnet, storage subnet, and localhost.
+# Recovery from a self-ban: ssh -A to shire, then ssh to the DTN's storage IP.
+ignoreip = 127.0.0.0/8 ::1 198.48.92.112/28 10.64.44.0/24
+EOF
+echo "  ok   xrootd jail: 5 failures / 10 min = 24-hour ban"
+
+# Ensure the log file exists so fail2ban can start monitoring immediately.
+if [ ! -f "$LOG_DIR/rohan/xrootd.log" ]; then
+    install -m 0644 -o "$DTN_UID" -g "$DTN_GID" /dev/null "$LOG_DIR/rohan/xrootd.log"
+fi
+
+systemctl enable fail2ban >/dev/null 2>&1
+systemctl restart fail2ban >/dev/null 2>&1 \
+    && echo "  ok   fail2ban running" \
+    || warn "could not start fail2ban"
+fail2ban-client status 2>/dev/null | sed 's/^/  /'
 
 echo
 echo "== Compose environment =="
