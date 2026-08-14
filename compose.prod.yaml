@@ -19,7 +19,13 @@ services:
         DTN_GID: "${DTN_GID:-2121725455}"
     image: idac-uw-dtn/xrootd-proxy:latest
     container_name: xrootd-proxy
-    hostname: "${DTN_FQDN:-rohan1.astro.washington.edu}"
+    # This host's own FQDN. It is what shire records for connections from this
+    # proxy, so it must not be a shared or inherited value -- a wrong one
+    # misattributes this node's traffic to another host in shire's logs.
+    # init.sh writes DTN_FQDN into .env; the fallback is deliberately bogus
+    # rather than a real hostname so a missing .env fails visibly instead of
+    # quietly impersonating another node.
+    hostname: "${DTN_FQDN:-unconfigured.invalid}"
     network_mode: host
     restart: unless-stopped
     user: "${DTN_UID:-1725455}:${DTN_GID:-2121725455}"

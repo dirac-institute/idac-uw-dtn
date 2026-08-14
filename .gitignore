@@ -2,3 +2,5 @@ certs/
 auth/
 data/
 ca/
+# Written per-host by init.sh (DTN_FQDN); must never be shared between hosts.
+.env

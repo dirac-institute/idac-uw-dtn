@@ -6,7 +6,8 @@ Target: stock Rocky 9 VM with the `/service/shire` NFS mount already in fstab.
 git clone <this repo> /root/idac-uw-dtn
 cd /root/idac-uw-dtn
 sudo ./init.sh
-sudo podman compose -f compose.prod.yaml up -d --build
+sudo podman compose -f compose.prod.yaml build
+sudo podman compose -f compose.prod.yaml up -d
 sudo bash verify.sh
 ```
 
@@ -20,7 +21,7 @@ sudo bash verify.sh
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
-| `verify.sh` | 24 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
+| `verify.sh` | 25 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
 | `SECRETS.md` | What must exist on `/service/shire` and how to put it there. |
 
 ## Deliberate choices
@@ -47,11 +48,37 @@ the bare-metal `xrootd@rohan` unit.
 `restart: unless-stopped` only survives reboot if `podman-restart.service` is
 enabled, which `init.sh` does.
 
+## Per-host configuration: `.env`
+
+Exactly one thing in this repo is per-machine: the host's own FQDN, which
+`compose.prod.yaml` uses as the container's hostname. `init.sh` writes it to
+`.env` in the repo directory, which podman compose reads automatically:
+
+```
+DTN_FQDN=rohan2.astro.washington.edu
+```
+
+`.env` is gitignored and must never be copied between hosts. shire logs incoming
+proxy connections under this name, so a stale value attributes one node's traffic
+to another. If `DTN_FQDN` is unset the compose fallback is the deliberately bogus
+`unconfigured.invalid`, so the mistake is visible rather than silent, and
+`verify.sh` fails the "container hostname matches host FQDN" check.
+
+This is also why `init.sh` must be run **from the checkout you deploy from** —
+it writes `.env` next to itself.
+
 ## Rollout to another VM (rohan2..rohan5)
 
-Nothing is host-specific except the FQDN. The secrets already live on the shared
-NFS path and the certificate SANs already cover the fleet, so the same three
-commands above are the whole procedure.
+The secrets already live on the shared NFS path and the certificate SANs already
+cover the fleet, so the commands above are the whole procedure — `init.sh`
+handles the one per-host value for you.
+
+Two things to confirm on a new VM, because `init.sh` warns rather than fails:
+
+- `/service/shire` is mounted and `xrootd/certs/` is populated. `init.sh` does
+  not create the mount.
+- The storage interface is named `enp6s0`. If not, pass `STORAGE_IF=...` to
+  `init.sh` (the MTU check in `verify.sh` assumes the same name).
 
 ## What has and has not been validated
 
