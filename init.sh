@@ -163,6 +163,7 @@ fi
 echo
 echo "== SELinux =="
 if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
+    command -v semanage >/dev/null || dnf install -y policycoreutils-python-utils
     # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
     # Relabel it as container_file_t so container_t can access it.
     if ! semanage fcontext -l | grep -q '/var/log/xrootd'; then
