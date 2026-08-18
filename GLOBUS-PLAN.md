@@ -371,11 +371,11 @@ Then associate the Globus subscription (required before creating managed
 mapped collections):
 
 ```bash
-globus-connect-server endpoint set-subscription-id SUBSCRIPTION_ID
+globus-connect-server endpoint set-subscription-id DEFAULT
 ```
 
-Replace `SUBSCRIPTION_ID` with the actual subscription UUID from your Globus
-account.
+`DEFAULT` selects the subscription associated with the endpoint owner's
+organization.
 
 ### 4e. Create the storage gateway
 
