@@ -20,7 +20,6 @@ SYSCTL_FILE=/etc/sysctl.d/90-network-tuning.conf
 STORAGE_IF="${STORAGE_IF:-enp6s0}"
 GCS_SECRETS_DIR="${GCS_SECRETS_DIR:-/service/shire/globus}"
 GCS_LOG_DIR=/var/log/globus-connect-server
-GCS_STATE_DIR=/var/lib/globus-connect-server
 
 WARNINGS=0
 warn() { echo "WARNING: $*" >&2; WARNINGS=$((WARNINGS + 1)); }
@@ -231,7 +230,7 @@ if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
     # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
     # Relabel it as container_file_t so container_t can access it.
     fcontexts=$(semanage fcontext -l 2>/dev/null || true)
-    for ctx_path in '/var/log/xrootd' '/mnt/globus' '/var/lib/globus-connect-server' '/var/log/globus-connect-server'; do
+    for ctx_path in '/var/log/xrootd' '/mnt/globus' '/var/log/globus-connect-server'; do
         if ! echo "$fcontexts" | grep -q "$ctx_path"; then
             semanage fcontext -a -t container_file_t "${ctx_path}(/.*)?"
         fi
@@ -261,12 +260,6 @@ chown "$DTN_UID:$DTN_GID" "$GCS_LOG_DIR"
 chmod 0755 "$GCS_LOG_DIR"
 echo "  ok   $GCS_LOG_DIR owned by $DTN_UID:$DTN_GID"
 
-echo
-echo "== GCS state directory =="
-mkdir -p "$GCS_STATE_DIR"
-chown "$DTN_UID:$DTN_GID" "$GCS_STATE_DIR"
-echo "  ok   $GCS_STATE_DIR owned by $DTN_UID:$DTN_GID"
-restorecon -Rv "$GCS_STATE_DIR" 2>/dev/null | sed 's/^/  /'
 restorecon -Rv "$GCS_LOG_DIR" 2>/dev/null | sed 's/^/  /'
 
 echo

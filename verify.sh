@@ -547,14 +547,12 @@ else
     warn "sss-globus.keytab missing (shire-globus-setup not yet run)"
 fi
 
-# GCS directories on host
-for d in /var/lib/globus-connect-server /var/log/globus-connect-server; do
-    if [ -d "$d" ]; then
-        pass "$d exists"
-    else
-        fail "$d does not exist"
-    fi
-done
+# GCS log directory on host (state dir is a named volume, not on the host)
+if [ -d /var/log/globus-connect-server ]; then
+    pass "/var/log/globus-connect-server exists"
+else
+    fail "/var/log/globus-connect-server does not exist"
+fi
 
 echo ""
 echo "=== Globus FUSE Mounts ==="

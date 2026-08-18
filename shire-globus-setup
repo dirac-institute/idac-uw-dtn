@@ -60,15 +60,12 @@ xrdsssadmin list /etc/xrootd/auth/sss-globus.keytab
 ;: authenticate BOTH the xrootd identity (Rubin proxy) and the globus
 ;: identity (FUSE mount).
 ;:
-;: ** Check `xrdsssadmin` subcommands for the install/merge syntax.
-;: ** The goal: /etc/xrootd/auth/sss.keytab ends up with two keys:
-;: **   1. xrootd_secret  (existing, user=xrootd)
-;: **   2. globus_secret  (new, user=globus)
-;: ** If xrdsssadmin cannot merge keytabs, generate the globus key into
-;: ** sss.keytab directly and then copy sss.keytab minus the xrootd key
-;: ** into sss-globus.keytab.  Alternatively, generate the key once,
-;: ** note the raw key material, and add it to both files.
+;: xrdsssadmin has no merge/import subcommand.  The keytab files are
+;: plain text (one line per key entry), so merge by copying the globus
+;: line from sss-globus.keytab into sss.keytab with a text editor.
+;: Ensure sss.keytab ends up with both key lines.
 ;:
+vi /etc/xrootd/auth/sss.keytab
 
 ;: After merging, verify shire's keytab has both keys:
 ;:
@@ -102,17 +99,22 @@ xrdsssadmin list /etc/xrootd/auth/sss.keytab
 ;:
 vi /etc/xrootd/auth/authfile
 
+;: The authfile format requires ONE line per identity with all
+;: path/permission pairs on that line.  Multiple `u globus` lines
+;: cause "duplicate rule for id" errors and authorization init failure.
+;:
 ;: The file should read:
 ;:
-;:   # Rubin proxy — full access (unchanged)
-;:   u xrootd /data/shire/rubin-data a
+;:   # Rubin proxy — full access to rubin-data, deny everything else
+;:   u xrootd /data/shire/rubin-data a /data/shire -a
 ;:
-;:   # Globus — restricted access (new)
-;:   u globus /data/shire/rubin-data -a
-;:   u globus /data/shire/globus-incoming a
-;:   u globus /data/shire rl
-;:   u globus /nvme/shiren/globus-incoming a
-;:   u globus /nvme/shiren rl
+;:   # Globus — restricted access (all on one line)
+;:   u globus /data/shire/rubin-data -a /data/shire/globus-incoming a /data/shire rl /nvme/shiren/globus-incoming a /nvme/shiren rl
+;:
+;: The xrootd identity needs an explicit deny on /data/shire because the
+;: export was widened.  Without it, the Rubin proxy would have access to
+;: the full export.  First-match applies: rubin-data `a` is matched
+;: before the broader /data/shire `-a`.
 ;:
 ;: Note: xrootd reloads the authfile periodically (acc.authrefresh)
 ;: without needing a restart.  But since we also changed the export
@@ -205,65 +207,75 @@ systemctl restart xrootd@shire
 systemctl status xrootd@shire
 ss -tlnp | grep 1095
 
-;: Verify the existing Rubin proxy still works (from a DTN VM):
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss.keytab
-;:     xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
-;:   '
-;: Should list rubin-data contents as before.
+;: IMPORTANT: When testing with xrdfs/xrdcp, use a keytab containing
+;: ONLY the identity you want to test.  SSS picks the first key in the
+;: keytab regardless of what username you put in the URL.  The merged
+;: server keytab (sss.keytab) has both keys and will always auth as
+;: whichever identity appears first.
+;:
+;: For testing on shire itself:
+;:   xrootd identity: use /data/shire/@Service/rohan/data/xrootd/auth/sss.keytab (xrootd-only)
+;:   globus identity: use /etc/xrootd/auth/sss-globus.keytab (globus-only)
+;:
+;: For testing from a DTN VM:
+;:   xrootd identity: use /service/shire/xrootd/auth/sss.keytab
+;:   globus identity: use /service/shire/xrootd/auth/sss-globus.keytab
 
-;: Verify the new globus identity works (from a DTN VM):
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     xrdfs shire.astro.washington.edu:1095 ls /data/shire
-;:   '
-;: Should list /data/shire contents.
+;: Verify the existing Rubin proxy still works:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/data/shire/@Service/rohan/data/xrootd/auth/sss.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
+#> Should list rubin-data contents.
+
+;: Verify xrootd identity is denied outside rubin-data:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/data/shire/@Service/rohan/data/xrootd/auth/sss.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire
+#> Should fail with permission denied.
+
+;: Verify globus can list /data/shire:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire
+#> Should list /data/shire contents.
 
 ;: Verify globus is denied rubin-data:
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
-;:   '
-;: Should fail with permission denied.
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
+#> Should fail with permission denied.
 
 ;: Verify globus can write to globus-incoming:
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     echo "test" | xrdcp - root://shire.astro.washington.edu:1095//data/shire/globus-incoming/.globus-test
-;:     xrdfs shire.astro.washington.edu:1095 ls /data/shire/globus-incoming
-;:     xrdfs shire.astro.washington.edu:1095 rm /data/shire/globus-incoming/.globus-test
-;:   '
-;: Should write, list, and delete successfully.
+;:
+echo "test" | XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdcp - root://shire.astro.washington.edu:1095//data/shire/globus-incoming/.globus-test
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/globus-incoming
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 rm /data/shire/globus-incoming/.globus-test
+#> Should write, list, and delete successfully.
 
 ;: Verify a private directory is unreadable by globus (POSIX enforcement):
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     xrdfs shire.astro.washington.edu:1095 ls /data/shire/kbmod
-;:   '
-;: Should fail — /data/shire/kbmod is mode 0770, xrootd uid 194 is not
-;: the owner or in the group.
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/kbmod
+#> Should fail — /data/shire/kbmod is mode 0770, xrootd uid 194 is not
+#> the owner or in the group.
 
 ;: ---- Verify /nvme/shiren access ----
 
-;: Verify the globus identity can list /nvme/shiren:
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren
-;:   '
-;: Should list /nvme/shiren contents.
+;: Verify globus can list /nvme/shiren:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren
+#> Should list /nvme/shiren contents.
 
 ;: Verify globus can write to shiren globus-incoming:
-;:   sudo -u astro-dtn bash -c '
-;:     export XrdSecPROTOCOL=sss
-;:     export XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-;:     echo "test" | xrdcp - root://shire.astro.washington.edu:1095//nvme/shiren/globus-incoming/.globus-test
-;:     xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren/globus-incoming
-;:     xrdfs shire.astro.washington.edu:1095 rm /nvme/shiren/globus-incoming/.globus-test
-;:   '
-;: Should write, list, and delete successfully.
+;:
+echo "test" | XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdcp - root://shire.astro.washington.edu:1095//nvme/shiren/globus-incoming/.globus-test
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren/globus-incoming
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 rm /nvme/shiren/globus-incoming/.globus-test
+#> Should write, list, and delete successfully.
