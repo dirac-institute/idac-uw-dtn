@@ -1,0 +1,40 @@
+# Globus Connect Server for IDAC-UW DTN VMs.
+#
+#   podman compose -f compose.globus.yaml up -d --build
+#
+# Separate from the xrootd proxy compose file so GCS can be brought up/down
+# independently. Host networking is required for GCS (HTTPS on 443, data
+# channels on 50000-51000).
+#
+# Secrets are never baked into the image; the deployment key is bind-mounted
+# read-only from /service/shire/globus on the shared NFS mount. GCS node
+# state is per-host (not shared) and lives on the host's local disk.
+
+services:
+  globus-connect-server:
+    build:
+      context: .
+      dockerfile: Dockerfile.globus
+      args:
+        DTN_UID: "${DTN_UID:-1725455}"
+        DTN_GID: "${DTN_GID:-2121725455}"
+    image: idac-uw-dtn/globus-connect-server:latest
+    container_name: globus-connect-server
+    hostname: "${DTN_FQDN:-unconfigured.invalid}"
+    network_mode: host
+    restart: unless-stopped
+    tmpfs:
+      - /run
+      - /tmp
+    volumes:
+      # FUSE mounts — shire and shiren data exposed via xrootdfs on the host.
+      # rslave propagation lets the container see mounts created after it starts.
+      - "/mnt/globus:/mnt/globus:rw,rslave"
+      # GCS secrets from the shared NFS mount (deployment-key.json, etc.).
+      - "${GCS_SECRETS_DIR:-/service/shire/globus}:/service/shire/globus:ro"
+      # GCS persistent state (node config, managed certs). Per-host, NOT shared.
+      - "/var/lib/globus-connect-server:/var/lib/globus-connect-server:rw"
+      # GCS logs on the host for persistence and log rotation.
+      - "/var/log/globus-connect-server:/var/log/globus-connect-server:rw"
+    labels:
+      idac.service: globus-connect-server

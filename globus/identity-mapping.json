@@ -1,0 +1,10 @@
+{
+  "DATA_TYPE": "expression_identity_mapping#1.0.0",
+  "mappings": [
+    {
+      "source": "{identity_provider}",
+      "match": ".*washington.edu.*",
+      "output": "astro-dtn"
+    }
+  ]
+}

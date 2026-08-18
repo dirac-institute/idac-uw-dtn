@@ -18,6 +18,9 @@ SECRETS_DIR="${XROOTD_SECRETS_DIR:-/service/shire/xrootd}"
 LOG_DIR=/var/log/xrootd
 SYSCTL_FILE=/etc/sysctl.d/90-network-tuning.conf
 STORAGE_IF="${STORAGE_IF:-enp6s0}"
+GCS_SECRETS_DIR="${GCS_SECRETS_DIR:-/service/shire/globus}"
+GCS_LOG_DIR=/var/log/globus-connect-server
+GCS_STATE_DIR=/var/lib/globus-connect-server
 
 WARNINGS=0
 warn() { echo "WARNING: $*" >&2; WARNINGS=$((WARNINGS + 1)); }
@@ -36,6 +39,13 @@ else
     echo "podman and podman-compose already installed"
 fi
 podman --version
+
+# xrootd-fuse for Globus FUSE mounts to shire.
+if rpm -q xrootd-fuse >/dev/null 2>&1; then
+    echo "xrootd-fuse already installed"
+else
+    dnf install -y xrootd-fuse
+fi
 
 # A compose restart policy only survives reboot if this unit is enabled; it
 # restarts containers marked always/unless-stopped at boot.
@@ -95,17 +105,22 @@ fi
 
 echo
 echo "== Firewall =="
+# 1094/tcp: xrootd proxy. 443/tcp: GCS HTTPS. 50000-51000/tcp: GCS data channels.
 if systemctl is-active --quiet firewalld; then
-    if firewall-cmd --permanent --query-port=1094/tcp >/dev/null 2>&1; then
-        echo "  ok   1094/tcp already open"
-    else
-        firewall-cmd --permanent --add-port=1094/tcp >/dev/null
-        echo "  added 1094/tcp"
-    fi
+    for port_spec in 1094/tcp 443/tcp 50000-51000/tcp; do
+        if firewall-cmd --permanent --query-port="$port_spec" >/dev/null 2>&1; then
+            echo "  ok   $port_spec already open"
+        else
+            firewall-cmd --permanent --add-port="$port_spec" >/dev/null
+            echo "  added $port_spec"
+        fi
+    done
     firewall-cmd --reload >/dev/null
-    firewall-cmd --query-port=1094/tcp >/dev/null 2>&1 || warn "1094/tcp is not open at runtime"
+    for port_spec in 1094/tcp 443/tcp 50000-51000/tcp; do
+        firewall-cmd --query-port="$port_spec" >/dev/null 2>&1 || warn "$port_spec is not open at runtime"
+    done
 else
-    warn "firewalld is not running; port 1094/tcp not configured"
+    warn "firewalld is not running; ports not configured"
 fi
 
 echo
@@ -161,15 +176,53 @@ else
 fi
 
 echo
+echo "== Globus FUSE =="
+# xrootdfs mounts shire's two volumes for the GCS POSIX connector to read/write.
+# The FUSE mounts run on the host (not in the container) so GCS sees plain POSIX.
+
+# allow_other is required so the GCS container can access FUSE mounts owned by
+# astro-dtn.
+if grep -q '^user_allow_other' /etc/fuse.conf 2>/dev/null; then
+    echo "  ok   /etc/fuse.conf already has user_allow_other"
+else
+    echo "user_allow_other" > /etc/fuse.conf
+    chmod 644 /etc/fuse.conf
+    echo "  set  user_allow_other in /etc/fuse.conf"
+fi
+
+# Mountpoints for the two FUSE volumes.
+for mnt in /mnt/globus /mnt/globus/shire /mnt/globus/shiren; do
+    mkdir -p "$mnt"
+done
+chown "$DTN_UID:$DTN_GID" /mnt/globus /mnt/globus/shire /mnt/globus/shiren
+echo "  ok   /mnt/globus/{shire,shiren} owned by $DTN_UID:$DTN_GID"
+
+# Systemd units that mount xrootdfs at boot. Not enabled here — enable them
+# after verifying that shire's globus keytab and widened export are in place
+# (see shire-globus-setup).
+install -m 0644 "$REPO_DIR/globus/xrootdfs-shire.service" \
+    /etc/systemd/system/xrootdfs-shire.service
+install -m 0644 "$REPO_DIR/globus/xrootdfs-shiren.service" \
+    /etc/systemd/system/xrootdfs-shiren.service
+systemctl daemon-reload
+echo "  ok   xrootdfs-shire.service and xrootdfs-shiren.service installed"
+if ! systemctl is-enabled --quiet xrootdfs-shire.service 2>/dev/null; then
+    warn "xrootdfs-shire.service not enabled (run: systemctl enable --now xrootdfs-shire xrootdfs-shiren)"
+fi
+
+echo
 echo "== SELinux =="
 if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
     command -v semanage >/dev/null || dnf install -y policycoreutils-python-utils
     # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
     # Relabel it as container_file_t so container_t can access it.
-    if ! semanage fcontext -l | grep -q '/var/log/xrootd'; then
-        semanage fcontext -a -t container_file_t '/var/log/xrootd(/.*)?'
-    fi
+    for ctx_path in '/var/log/xrootd' '/mnt/globus' '/var/lib/globus-connect-server' '/var/log/globus-connect-server'; do
+        if ! semanage fcontext -l | grep -q "$ctx_path"; then
+            semanage fcontext -a -t container_file_t "${ctx_path}(/.*)?"
+        fi
+    done
     restorecon -Rv "$LOG_DIR" 2>/dev/null | sed 's/^/  /'
+    restorecon -Rv /mnt/globus 2>/dev/null | sed 's/^/  /'
     if [ "$(getenforce)" = "Permissive" ]; then
         setenforce 1
         sed -i 's/^SELINUX=permissive/SELINUX=enforcing/' /etc/selinux/config
@@ -187,6 +240,19 @@ mkdir -p "$LOG_DIR/rohan"
 chown "$DTN_UID:$DTN_GID" "$LOG_DIR" "$LOG_DIR/rohan"
 chmod 0755 "$LOG_DIR" "$LOG_DIR/rohan"
 echo "  ok   $LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+mkdir -p "$GCS_LOG_DIR"
+chown "$DTN_UID:$DTN_GID" "$GCS_LOG_DIR"
+chmod 0755 "$GCS_LOG_DIR"
+echo "  ok   $GCS_LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+echo
+echo "== GCS state directory =="
+mkdir -p "$GCS_STATE_DIR"
+chown "$DTN_UID:$DTN_GID" "$GCS_STATE_DIR"
+echo "  ok   $GCS_STATE_DIR owned by $DTN_UID:$DTN_GID"
+restorecon -Rv "$GCS_STATE_DIR" 2>/dev/null | sed 's/^/  /'
+restorecon -Rv "$GCS_LOG_DIR" 2>/dev/null | sed 's/^/  /'
 
 echo
 echo "== Fail2ban =="
@@ -265,8 +331,25 @@ if mountpoint -q /service/shire; then
             warn "missing secret: $SECRETS_DIR/$f (see SECRETS.md)"
         fi
     done
+    # Globus FUSE keytab (created by shire-globus-setup)
+    if [ -e "$SECRETS_DIR/auth/sss-globus.keytab" ]; then
+        echo "  ok   $SECRETS_DIR/auth/sss-globus.keytab"
+    else
+        warn "missing: $SECRETS_DIR/auth/sss-globus.keytab (see shire-globus-setup)"
+    fi
+    # Globus Connect Server secrets directory
+    if [ -d "$GCS_SECRETS_DIR" ]; then
+        echo "  ok   $GCS_SECRETS_DIR/"
+        if [ -e "$GCS_SECRETS_DIR/deployment-key.json" ]; then
+            echo "  ok   $GCS_SECRETS_DIR/deployment-key.json"
+        else
+            warn "missing: $GCS_SECRETS_DIR/deployment-key.json (created manually in Phase 4)"
+        fi
+    else
+        warn "missing: $GCS_SECRETS_DIR/ (see shire-globus-setup)"
+    fi
 else
-    warn "/service/shire is not mounted; the container cannot start without it"
+    warn "/service/shire is not mounted; containers cannot start without it"
 fi
 
 echo
@@ -276,3 +359,4 @@ else
     echo "init complete."
 fi
 echo "Next: podman compose -f compose.prod.yaml up -d --build"
+echo "      podman compose -f compose.globus.yaml up -d --build"
