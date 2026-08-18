@@ -216,8 +216,9 @@ if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
     command -v semanage >/dev/null || dnf install -y policycoreutils-python-utils
     # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
     # Relabel it as container_file_t so container_t can access it.
+    fcontexts=$(semanage fcontext -l 2>/dev/null || true)
     for ctx_path in '/var/log/xrootd' '/mnt/globus' '/var/lib/globus-connect-server' '/var/log/globus-connect-server'; do
-        if ! semanage fcontext -l | grep -q "$ctx_path"; then
+        if ! echo "$fcontexts" | grep -q "$ctx_path"; then
             semanage fcontext -a -t container_file_t "${ctx_path}(/.*)?"
         fi
     done
