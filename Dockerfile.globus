@@ -19,9 +19,8 @@ RUN dnf install -y \
 RUN groupadd -g ${DTN_GID} ${DTN_USER} 2>/dev/null || true && \
     useradd -u ${DTN_UID} -g ${DTN_GID} -M -s /sbin/nologin ${DTN_USER} 2>/dev/null || true
 
-# GCS state and log directories.
-RUN mkdir -p /var/lib/globus-connect-server /var/log/globus-connect-server && \
-    chown -R ${DTN_UID}:${DTN_GID} /var/lib/globus-connect-server
+# GCS log directory (state dir is managed entirely by the GCS RPM).
+RUN mkdir -p /var/log/globus-connect-server
 
 # GCS configuration files baked into the image (not secrets).
 COPY globus/identity-mapping.json /etc/globus/identity-mapping.json
