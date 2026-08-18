@@ -1,5 +1,5 @@
 {
   "DATA_TYPE": "path_restrictions#1.0.0",
-  "read": ["/", "/shire", "/shiren"],
-  "read_write": ["/shire/globus-incoming", "/shiren/globus-incoming"]
+  "read": ["/mnt/globus"],
+  "read_write": ["/mnt/globus/shire/globus-incoming", "/mnt/globus/shiren/globus-incoming"]
 }

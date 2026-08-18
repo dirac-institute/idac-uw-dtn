@@ -394,8 +394,8 @@ globus-connect-server storage-gateway create posix \
   "DATA_TYPE": "expression_identity_mapping#1.0.0",
   "mappings": [
     {
-      "source": "{identity_provider}",
-      "match": ".*washington.edu.*",
+      "source": "{username}",
+      "match": "(.*)@washington\\.edu",
       "output": "astro-dtn"
     }
   ]
@@ -409,14 +409,14 @@ All UW-authenticated Globus users map to the single `astro-dtn` local account.
 ```json
 {
   "DATA_TYPE": "path_restrictions#1.0.0",
-  "read": ["/shire", "/shiren"],
-  "read_write": ["/shire/globus-incoming", "/shiren/globus-incoming"]
+  "read": ["/mnt/globus"],
+  "read_write": ["/mnt/globus/shire/globus-incoming", "/mnt/globus/shiren/globus-incoming"]
 }
 ```
 
-Paths are relative to the collection root (`/mnt/globus/`). `/shire` maps to
-`/mnt/globus/shire` which is `/data/shire/` on shire via FUSE; `/shiren` maps
-to `/mnt/globus/shiren` which is `/nvme/shiren/` on shire via FUSE.
+Paths are absolute filesystem paths (not relative to the collection root).
+`/mnt/globus/shire` is the FUSE mount of `/data/shire/` on shire;
+`/mnt/globus/shiren` is the FUSE mount of `/nvme/shiren/` on shire.
 
 ### 4f. Create the collection
 
