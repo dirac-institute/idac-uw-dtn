@@ -118,7 +118,7 @@ fi
 CONTAINER=$(podman ps --filter label=idac.service=xrootd-proxy --format '{{.Names}}' 2>/dev/null | head -1)
 if [ -z "$CONTAINER" ]; then
     # Fall back to checking by image or name pattern
-    CONTAINER=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i xrootd | head -1)
+    CONTAINER=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i xrootd | head -1) || true
 fi
 
 if [ -n "$CONTAINER" ]; then
