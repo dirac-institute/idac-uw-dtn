@@ -197,18 +197,32 @@ done
 chown "$DTN_UID:$DTN_GID" /mnt/globus /mnt/globus/shire /mnt/globus/shiren
 echo "  ok   /mnt/globus/{shire,shiren} owned by $DTN_UID:$DTN_GID"
 
-# Systemd units that mount xrootdfs at boot. Not enabled here — enable them
-# after verifying that shire's globus keytab and widened export are in place
-# (see shire-globus-setup).
+# The FUSE mounts authenticate to shire using the globus SSS keytab.
+GLOBUS_KEYTAB="$SECRETS_DIR/auth/sss-globus.keytab"
+if [ ! -e "$GLOBUS_KEYTAB" ]; then
+    echo "FATAL: $GLOBUS_KEYTAB not found" >&2
+    echo "Run shire-globus-setup on shire first, then re-run init.sh." >&2
+    exit 1
+fi
+echo "  ok   $GLOBUS_KEYTAB"
+
+# Install, enable, and start the systemd units for xrootdfs.
 install -m 0644 "$REPO_DIR/globus/xrootdfs-shire.service" \
     /etc/systemd/system/xrootdfs-shire.service
 install -m 0644 "$REPO_DIR/globus/xrootdfs-shiren.service" \
     /etc/systemd/system/xrootdfs-shiren.service
 systemctl daemon-reload
-echo "  ok   xrootdfs-shire.service and xrootdfs-shiren.service installed"
-if ! systemctl is-enabled --quiet xrootdfs-shire.service 2>/dev/null; then
-    warn "xrootdfs-shire.service not enabled (run: systemctl enable --now xrootdfs-shire xrootdfs-shiren)"
-fi
+systemctl enable --now xrootdfs-shire.service xrootdfs-shiren.service
+echo "  ok   xrootdfs-shire and xrootdfs-shiren enabled and started"
+
+for unit in xrootdfs-shire xrootdfs-shiren; do
+    if ! systemctl is-active --quiet "$unit"; then
+        echo "FATAL: $unit failed to start" >&2
+        systemctl status --no-pager "$unit" >&2 || true
+        exit 1
+    fi
+done
+echo "  ok   both FUSE mounts active"
 
 echo
 echo "== SELinux =="
@@ -332,12 +346,8 @@ if mountpoint -q /service/shire; then
             warn "missing secret: $SECRETS_DIR/$f (see SECRETS.md)"
         fi
     done
-    # Globus FUSE keytab (created by shire-globus-setup)
-    if [ -e "$SECRETS_DIR/auth/sss-globus.keytab" ]; then
-        echo "  ok   $SECRETS_DIR/auth/sss-globus.keytab"
-    else
-        warn "missing: $SECRETS_DIR/auth/sss-globus.keytab (see shire-globus-setup)"
-    fi
+    # Globus keytab already checked (hard fail) in the FUSE section.
+    echo "  ok   $SECRETS_DIR/auth/sss-globus.keytab"
     # Globus Connect Server secrets directory
     if [ -d "$GCS_SECRETS_DIR" ]; then
         echo "  ok   $GCS_SECRETS_DIR/"
