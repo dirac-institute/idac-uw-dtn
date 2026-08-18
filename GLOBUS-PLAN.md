@@ -302,14 +302,31 @@ globus-connect-server endpoint setup "UW Astronomy" \
     --contact-email CONTACT@washington.edu
 ```
 
-This generates `deployment-key.json`. **Immediately** move it to the NFS share
-so it is backed up and available to all DTN VMs:
+This generates `deployment-key.json` inside the container. **Immediately**
+copy it to the NFS share so it is backed up and available to all DTN VMs.
+
+The NFS share is mounted read-only inside the container, so the copy must
+happen from the host. The NFS share is exported with `root_squash`, so root
+cannot write to it directly — the file must be installed as `astro-dtn`.
 
 ```bash
-# From inside the container (which sees /service/shire via bind mount),
-# or from the host as astro-dtn:
-sudo -u astro-dtn cp deployment-key.json /service/shire/globus/deployment-key.json
-sudo -u astro-dtn chmod 0600 /service/shire/globus/deployment-key.json
+# From the host (as root), copy the key out of the container:
+podman cp globus-connect-server:/deployment-key.json /tmp/deployment-key.json
+chmod a+r /tmp/deployment-key.json
+
+# Switch to astro-dtn to write to the NFS share:
+su - astro-dtn -c \
+    'install -m 0600 /tmp/deployment-key.json /service/shire/globus/deployment-key.json'
+
+# Clean up the temporary copy:
+rm /tmp/deployment-key.json
+```
+
+Verify it landed:
+
+```bash
+ls -l /service/shire/globus/deployment-key.json
+# -rw-------. 1 astro-dtn astro-dtn ... deployment-key.json
 ```
 
 The deployment key is the master credential for this Globus endpoint. It is
