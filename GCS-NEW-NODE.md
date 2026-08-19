@@ -20,8 +20,10 @@ the container can restore it on future rebuilds.
 podman compose -f compose.globus.yaml up -d --build
 ```
 
-The gcs-node-init boot service will log "no node file" and exit cleanly.
-GCS services will NOT be running — that is expected.
+The container will stay running (systemd inside keeps it alive), but the
+gcs-node-init boot service will log "no node file" and skip GCS setup.
+Port 443 will NOT be listening — that is expected until you complete the
+steps below.
 
 ### 2. Shell into the container
 
@@ -55,6 +57,9 @@ From the host (not inside the container):
 ```bash
 # Copy the export file out of the container
 podman cp globus-connect-server:/tmp/node-HOSTNAME.json /tmp/node-HOSTNAME.json
+
+# podman cp creates root-owned files; astro-dtn must be able to read it
+chmod a+r /tmp/node-HOSTNAME.json
 
 # Install on NFS as astro-dtn (root_squash prevents root from writing)
 runuser -u astro-dtn -- \
