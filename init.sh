@@ -39,11 +39,33 @@ else
 fi
 podman --version
 
-# xrootd-fuse for Globus FUSE mounts to shire.
+# xrootd-fuse (RPM) provides the base libraries; we rebuild xrootdfs from
+# source against fuse3 for clone_fd support (eliminates deadlocks under
+# concurrent Globus writes).
 if rpm -q xrootd-fuse >/dev/null 2>&1; then
     echo "xrootd-fuse already installed"
 else
     dnf install -y xrootd-fuse
+fi
+
+echo
+echo "== xrootdfs fuse3 build =="
+XROOTDFS_FUSE3=/usr/local/bin/xrootdfs
+if [ -x "$XROOTDFS_FUSE3" ] && "$XROOTDFS_FUSE3" --version 2>&1 | grep -q .; then
+    echo "fuse3 xrootdfs already installed at $XROOTDFS_FUSE3"
+else
+    dnf install -y cmake gcc-c++ make fuse3-devel xrootd-devel xrootd-client-devel
+    FUSE3_SRC=/opt/xrootd-fuse3-src
+    rm -rf "$FUSE3_SRC"
+    git clone --depth 1 -b fuse3-upgrade \
+        https://github.com/sarahyang0/xrootd.git "$FUSE3_SRC"
+    cmake -B "$FUSE3_SRC/build" -S "$FUSE3_SRC" \
+        -DENABLE_FUSE=ON -DFORCE_ENABLED=ON \
+        -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$FUSE3_SRC/build" --target xrootdfs -j"$(nproc)"
+    install -m 0755 "$FUSE3_SRC/build/src/XrdFfs/xrootdfs" "$XROOTDFS_FUSE3"
+    echo "  ok   fuse3 xrootdfs installed at $XROOTDFS_FUSE3"
+    ldd "$XROOTDFS_FUSE3" | grep fuse
 fi
 
 # A compose restart policy only survives reboot if this unit is enabled; it

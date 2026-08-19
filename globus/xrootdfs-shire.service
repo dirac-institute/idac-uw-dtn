@@ -9,8 +9,8 @@ User=astro-dtn
 Group=astro-dtn
 Environment=XrdSecPROTOCOL=sss
 Environment=XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
-ExecStart=/bin/xrootdfs -o rdr=xroot://shire.astro.washington.edu:1095//data/shire/,allow_other /mnt/globus/shire
-ExecStop=/bin/fusermount -u /mnt/globus/shire
+ExecStart=/usr/local/bin/xrootdfs -o rdr=xroot://10.64.44.1:1095//data/shire/,allow_other,clone_fd /mnt/globus/shire
+ExecStop=/bin/fusermount3 -u /mnt/globus/shire
 Restart=on-failure
 RestartSec=10
 
