@@ -1,0 +1,13 @@
+[Unit]
+Description=Import GCS node identity from NFS and start services
+After=network-online.target remote-fs.target
+Wants=network-online.target
+ConditionPathExists=/service/shire/globus/deployment-key.json
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/gcs-node-init.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

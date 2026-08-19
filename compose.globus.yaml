@@ -34,13 +34,7 @@ services:
       - "/mnt/globus:/mnt/globus:rw,rslave"
       # GCS secrets from the shared NFS mount (deployment-key.json, etc.).
       - "${GCS_SECRETS_DIR:-/service/shire/globus}:/service/shire/globus:ro"
-      # GCS persistent state (node config, managed certs). Named volume so the
-      # RPM's directory tree (gcs-manager/, etc/) is seeded from the image.
-      - "gcs-state:/var/lib/globus-connect-server:rw"
       # GCS logs on the host for persistence and log rotation.
       - "/var/log/globus-connect-server:/var/log/globus-connect-server:rw"
     labels:
       idac.service: globus-connect-server
-
-volumes:
-  gcs-state:
