@@ -255,6 +255,17 @@ for unit in xrootdfs-shire xrootdfs-shiren; do
 done
 echo "  ok   both FUSE mounts active"
 
+# FUSE max_background / congestion_threshold default to 12/9 and are capped
+# there for unprivileged mounts.  Override via sysfs now that the mounts are up.
+FUSE_MAX_BG=128
+FUSE_CONGESTION=$((FUSE_MAX_BG * 3 / 4))
+for conn in /sys/fs/fuse/connections/*/; do
+    [ -d "$conn" ] || continue
+    echo "$FUSE_MAX_BG" > "$conn/max_background"
+    echo "$FUSE_CONGESTION" > "$conn/congestion_threshold"
+done
+echo "  ok   FUSE max_background=$FUSE_MAX_BG congestion_threshold=$FUSE_CONGESTION"
+
 echo
 echo "== SELinux =="
 if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
