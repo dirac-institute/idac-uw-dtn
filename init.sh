@@ -50,23 +50,33 @@ fi
 
 echo
 echo "== xrootdfs fuse3 build =="
-XROOTDFS_FUSE3=/usr/local/bin/xrootdfs
-if [ -x "$XROOTDFS_FUSE3" ] && "$XROOTDFS_FUSE3" --version 2>&1 | grep -q .; then
-    echo "fuse3 xrootdfs already installed at $XROOTDFS_FUSE3"
+# The fuse3 xrootdfs binary lives in the build tree (not /usr/local/bin) because
+# its RPATH points at the build tree's .so.6 libs, which must coexist with the
+# system's .so.3 xrootd RPM libs.
+FUSE3_SRC=/opt/xrootd-fuse3-src
+XROOTDFS_FUSE3="$FUSE3_SRC/build/bin/xrootdfs"
+if [ -x "$XROOTDFS_FUSE3" ] && ldd "$XROOTDFS_FUSE3" 2>/dev/null | grep -q libfuse3; then
+    echo "fuse3 xrootdfs already built at $XROOTDFS_FUSE3"
 else
-    dnf install -y cmake gcc-c++ make fuse3-devel xrootd-devel xrootd-client-devel
-    FUSE3_SRC=/opt/xrootd-fuse3-src
+    dnf install -y cmake gcc-c++ make git \
+        fuse3-devel xrootd-devel xrootd-client-devel \
+        zlib-devel openssl-devel libuuid-devel libxml2-devel \
+        readline-devel krb5-devel libcurl-devel json-c-devel libzip-devel
     rm -rf "$FUSE3_SRC"
     git clone --depth 1 -b fuse3-upgrade \
         https://github.com/sarahyang0/xrootd.git "$FUSE3_SRC"
     cmake -B "$FUSE3_SRC/build" -S "$FUSE3_SRC" \
         -DENABLE_FUSE=ON -DFORCE_ENABLED=ON \
+        -DENABLE_PYTHON=OFF -DENABLE_MACAROONS=OFF -DENABLE_VOMS=OFF \
+        -DENABLE_XRDEC=OFF -DENABLE_SCITOKENS=OFF -DENABLE_TESTS=OFF \
         -DCMAKE_BUILD_TYPE=Release
-    cmake --build "$FUSE3_SRC/build" --target xrootdfs -j"$(nproc)"
-    install -m 0755 "$FUSE3_SRC/build/src/XrdFfs/xrootdfs" "$XROOTDFS_FUSE3"
-    echo "  ok   fuse3 xrootdfs installed at $XROOTDFS_FUSE3"
+    cmake --build "$FUSE3_SRC/build" \
+        --target xrootdfs XrdSec-6 XrdSecProt-6 XrdSecsss-6 \
+        -j"$(nproc)"
+    echo "  ok   fuse3 xrootdfs built at $XROOTDFS_FUSE3"
     ldd "$XROOTDFS_FUSE3" | grep fuse
 fi
+ln -sf "$XROOTDFS_FUSE3" /usr/local/bin/xrootdfs
 
 # A compose restart policy only survives reboot if this unit is enabled; it
 # restarts containers marked always/unless-stopped at boot.
