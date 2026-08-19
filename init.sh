@@ -63,8 +63,8 @@ else
         zlib-devel openssl-devel libuuid-devel libxml2-devel \
         readline-devel krb5-devel libcurl-devel json-c-devel libzip-devel
     rm -rf "$FUSE3_SRC"
-    git clone --depth 1 -b fuse3-upgrade \
-        https://github.com/sarahyang0/xrootd.git "$FUSE3_SRC"
+    git clone --depth 1 -b fuse3-upgrade-flush \
+        https://github.com/mtauraso/xrootd.git "$FUSE3_SRC"
     cmake -B "$FUSE3_SRC/build" -S "$FUSE3_SRC" \
         -DENABLE_FUSE=ON -DFORCE_ENABLED=ON \
         -DENABLE_PYTHON=OFF -DENABLE_MACAROONS=OFF -DENABLE_VOMS=OFF \
