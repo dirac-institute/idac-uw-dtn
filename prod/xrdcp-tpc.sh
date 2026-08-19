@@ -18,5 +18,5 @@ done
 src="$1"
 dst="$2"
 export XrdSecDEBUG=1
-echo "xrdcp $TCPstreamOpts -f $src xroot://xrootd@shire.astro.washington.edu:1095/${dst}" > "/var/log/xrootd/xrdcp-tpc_$$.log"
-xrdcp $TCPstreamOpts -f "$src" "xroot://xrootd@shire.astro.washington.edu:1095/${dst}" >> "/var/log/xrootd/xrdcp-tpc_$$.log" 2>&1
+echo "xrdcp $TCPstreamOpts -f $src xroot://xrootd@shire.infiniband:1095/${dst}" > "/var/log/xrootd/xrdcp-tpc_$$.log"
+xrdcp $TCPstreamOpts -f "$src" "xroot://xrootd@shire.infiniband:1095/${dst}" >> "/var/log/xrootd/xrdcp-tpc_$$.log" 2>&1
