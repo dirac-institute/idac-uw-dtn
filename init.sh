@@ -252,12 +252,26 @@ fi
 echo "  ok   $GLOBUS_KEYTAB"
 
 # Install, enable, and start the systemd units for xrootdfs.
-install -m 0644 "$REPO_DIR/globus/xrootdfs-shire.service" \
-    /etc/systemd/system/xrootdfs-shire.service
-install -m 0644 "$REPO_DIR/globus/xrootdfs-shiren.service" \
-    /etc/systemd/system/xrootdfs-shiren.service
+# Restart if the unit files or the xrootdfs binary changed; otherwise just
+# ensure they are running.
+fuse_needs_restart=false
+for svc in xrootdfs-shire xrootdfs-shiren; do
+    src="$REPO_DIR/globus/${svc}.service"
+    dst="/etc/systemd/system/${svc}.service"
+    if ! cmp -s "$src" "$dst" 2>/dev/null; then
+        fuse_needs_restart=true
+    fi
+    install -m 0644 "$src" "$dst"
+done
+$fuse3_needs_build && fuse_needs_restart=true
 systemctl daemon-reload
-systemctl enable --now xrootdfs-shire.service xrootdfs-shiren.service
+systemctl enable xrootdfs-shire.service xrootdfs-shiren.service
+if $fuse_needs_restart; then
+    echo "  restarting xrootdfs (unit files or binary changed)"
+    systemctl restart xrootdfs-shire.service xrootdfs-shiren.service
+else
+    systemctl start xrootdfs-shire.service xrootdfs-shiren.service 2>/dev/null || true
+fi
 echo "  ok   xrootdfs-shire and xrootdfs-shiren enabled and started"
 
 for unit in xrootdfs-shire xrootdfs-shiren; do
