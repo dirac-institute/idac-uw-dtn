@@ -54,17 +54,31 @@ echo "== xrootdfs fuse3 build =="
 # its RPATH points at the build tree's .so.6 libs, which must coexist with the
 # system's .so.3 xrootd RPM libs.
 FUSE3_SRC=/opt/xrootd-fuse3-src
+FUSE3_BRANCH=fuse3-upgrade-flush
+FUSE3_REPO=https://github.com/mtauraso/xrootd.git
 XROOTDFS_FUSE3="$FUSE3_SRC/build/bin/xrootdfs"
-if [ -x "$XROOTDFS_FUSE3" ] && ldd "$XROOTDFS_FUSE3" 2>/dev/null | grep -q libfuse3; then
-    echo "fuse3 xrootdfs already built at $XROOTDFS_FUSE3"
-else
+
+fuse3_needs_build=true
+if [ -x "$XROOTDFS_FUSE3" ] && ldd "$XROOTDFS_FUSE3" 2>/dev/null | grep -q libfuse3 \
+   && [ -d "$FUSE3_SRC/.git" ]; then
+    local_commit=$(git -C "$FUSE3_SRC" rev-parse HEAD 2>/dev/null || echo "")
+    remote_commit=$(git ls-remote "$FUSE3_REPO" "refs/heads/$FUSE3_BRANCH" 2>/dev/null | cut -f1)
+    if [ -n "$local_commit" ] && [ "$local_commit" = "$remote_commit" ]; then
+        fuse3_needs_build=false
+        echo "fuse3 xrootdfs up to date at $XROOTDFS_FUSE3 (${local_commit:0:7})"
+    else
+        echo "fuse3 xrootdfs outdated (local=${local_commit:0:7} remote=${remote_commit:0:7}), rebuilding"
+    fi
+fi
+
+if $fuse3_needs_build; then
     dnf install -y cmake gcc-c++ make git \
         fuse3-devel xrootd-devel xrootd-client-devel \
         zlib-devel openssl-devel libuuid-devel libxml2-devel \
         readline-devel krb5-devel libcurl-devel json-c-devel libzip-devel
     rm -rf "$FUSE3_SRC"
-    git clone --depth 1 -b fuse3-upgrade-flush \
-        https://github.com/mtauraso/xrootd.git "$FUSE3_SRC"
+    git clone --depth 1 -b "$FUSE3_BRANCH" \
+        "$FUSE3_REPO" "$FUSE3_SRC"
     cmake -B "$FUSE3_SRC/build" -S "$FUSE3_SRC" \
         -DENABLE_FUSE=ON -DFORCE_ENABLED=ON \
         -DENABLE_PYTHON=OFF -DENABLE_MACAROONS=OFF -DENABLE_VOMS=OFF \
