@@ -149,6 +149,21 @@ else
 fi
 
 echo
+echo "== NIC ring buffers =="
+for nic in enp5s0 enp6s0; do
+    if ethtool -g "$nic" >/dev/null 2>&1; then
+        rx_max=$(ethtool -g "$nic" 2>/dev/null | awk '/Pre-set/{found=1} found && /^RX:/{print $2; exit}')
+        rx_cur=$(ethtool -g "$nic" 2>/dev/null | awk '/Current/{found=1} found && /^RX:/{print $2; exit}')
+        if [ "$rx_cur" != "$rx_max" ] && [ -n "$rx_max" ]; then
+            ethtool -G "$nic" rx "$rx_max"
+            echo "  set  $nic RX ring $rx_cur -> $rx_max"
+        else
+            echo "  ok   $nic RX ring = $rx_cur"
+        fi
+    fi
+done
+
+echo
 echo "== Firewall =="
 # 1094/tcp: xrootd proxy. 443/tcp: GCS HTTPS. 50000-51000/tcp: GCS data channels.
 if systemctl is-active --quiet firewalld; then
