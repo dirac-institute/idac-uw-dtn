@@ -30,8 +30,8 @@ Directories:
 | Directory | Contents |
 |---|---|
 | `prod/` | xrootd proxy config and helpers deployed into the container. |
-| `globus/` | Per-node GCS deployment files: systemd units, node-init scripts. |
-| `setup/` | First-time Globus setup: shire-side instructions, gateway config templates (identity-mapping, restrict-paths). |
+| `globus/` | Per-node GCS deployment files: systemd units, node-init scripts. `gateway-reference/` holds checked-in copies of gateway config that lives on Globus's servers. |
+| `setup/` | First-time shire-side setup instructions. |
 | `maintenance/` | Date-stamped records of completed system changes (e.g. shire config changes). |
 | `plans/` | Design docs, deployment plans, and procedures (CONTAINERIZATION-BRIEF, GLOBUS-PLAN, GCS-NEW-NODE). |
 
