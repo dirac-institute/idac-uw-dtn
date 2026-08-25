@@ -1,10 +1,12 @@
-{
-  "DATA_TYPE": "expression_identity_mapping#1.0.0",
-  "mappings": [
-    {
-      "source": "{username}",
-      "match": "(.*)@washington\\.edu",
-      "output": "astro-dtn"
-    }
-  ]
-}
+[
+  {
+    "DATA_TYPE": "expression_identity_mapping#1.0.0",
+    "mappings": [
+      {
+        "match": "(.*)@washington\\.edu",
+        "output": "astro-dtn",
+        "source": "{username}"
+      }
+    ]
+  }
+]
