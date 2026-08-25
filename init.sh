@@ -349,6 +349,11 @@ echo "  ok   $GCS_LOG_DIR owned by $DTN_UID:$DTN_GID"
 restorecon -Rv "$GCS_LOG_DIR" 2>/dev/null | sed 's/^/  /'
 
 echo
+echo "== Log rotation =="
+install -m 0644 "$REPO_DIR/logrotate-dtn.conf" /etc/logrotate.d/dtn
+echo "  ok   /etc/logrotate.d/dtn installed"
+
+echo
 echo "== Fail2ban =="
 if ! command -v fail2ban-server >/dev/null; then
     dnf install -y fail2ban fail2ban-firewalld

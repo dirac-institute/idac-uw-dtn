@@ -17,12 +17,23 @@ sudo bash verify.sh
 
 | File | Role |
 |---|---|
-| `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall 1094/tcp, the `astro-dtn` service account, `/var/log/xrootd`, secret preflight. Idempotent. |
+| `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall, the `astro-dtn` service account, log dirs, logrotate, secret preflight. Idempotent. |
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
 | `verify.sh` | 25 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
 | `SECRETS.md` | What must exist on `/service/shire` and how to put it there. |
+| `logrotate-dtn.conf` | Caps xrootd and GCS logs at ~500MB each (100MB x 4 rotated + active). |
+
+Directories:
+
+| Directory | Contents |
+|---|---|
+| `prod/` | xrootd proxy config and helpers deployed into the container. |
+| `globus/` | Per-node GCS deployment files: systemd units, node-init scripts. |
+| `setup/` | First-time Globus setup: shire-side instructions, gateway config templates (identity-mapping, restrict-paths). |
+| `maintenance/` | Date-stamped records of completed system changes (e.g. shire config changes). |
+| `plans/` | Design docs, deployment plans, and procedures (CONTAINERIZATION-BRIEF, GLOBUS-PLAN, GCS-NEW-NODE). |
 
 ## Deliberate choices
 

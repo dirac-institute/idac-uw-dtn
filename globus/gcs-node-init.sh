@@ -26,7 +26,7 @@ fi
 if [ ! -e "$NODE_FILE" ]; then
     echo "gcs-node-init: no node file at $NODE_FILE"
     echo "gcs-node-init: this is a new node — run the first-time setup procedure"
-    echo "gcs-node-init: (see GCS-NEW-NODE.md in the idac-uw-dtn repo)"
+    echo "gcs-node-init: (see plans/GCS-NEW-NODE.md in the idac-uw-dtn repo)"
     exit 0
 fi
 
