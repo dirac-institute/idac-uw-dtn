@@ -1,0 +1,18 @@
+[Unit]
+Description=XRootD FUSE mount for Globus — /data/shire via SSS
+After=network-online.target remote-fs.target
+Requires=network-online.target
+
+[Service]
+Type=forking
+User=astro-dtn
+Group=astro-dtn
+Environment=XrdSecPROTOCOL=sss
+Environment=XrdSecSSSKT=/service/shire/xrootd/auth/sss-globus.keytab
+ExecStart=/usr/local/bin/xrootdfs -o rdr=xroot://shire.infiniband:1095//data/shire/,allow_other,clone_fd,nworkers=16 /mnt/globus/shire
+ExecStop=+/bin/fusermount3 -u /mnt/globus/shire
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -18,6 +18,8 @@ SECRETS_DIR="${XROOTD_SECRETS_DIR:-/service/shire/xrootd}"
 LOG_DIR=/var/log/xrootd
 SYSCTL_FILE=/etc/sysctl.d/90-network-tuning.conf
 STORAGE_IF="${STORAGE_IF:-enp6s0}"
+GCS_SECRETS_DIR="${GCS_SECRETS_DIR:-/service/shire/globus}"
+GCS_LOG_DIR=/var/log/globus-connect-server
 
 WARNINGS=0
 warn() { echo "WARNING: $*" >&2; WARNINGS=$((WARNINGS + 1)); }
@@ -36,6 +38,59 @@ else
     echo "podman and podman-compose already installed"
 fi
 podman --version
+
+# xrootd-fuse (RPM) provides the base libraries; we rebuild xrootdfs from
+# source against fuse3 for clone_fd support (eliminates deadlocks under
+# concurrent Globus writes).
+if rpm -q xrootd-fuse >/dev/null 2>&1; then
+    echo "xrootd-fuse already installed"
+else
+    dnf install -y xrootd-fuse
+fi
+
+echo
+echo "== xrootdfs fuse3 build =="
+# The fuse3 xrootdfs binary lives in the build tree (not /usr/local/bin) because
+# its RPATH points at the build tree's .so.6 libs, which must coexist with the
+# system's .so.3 xrootd RPM libs.
+FUSE3_SRC=/opt/xrootd-fuse3-src
+FUSE3_BRANCH=fuse3-upgrade-flush
+FUSE3_REPO=https://github.com/mtauraso/xrootd.git
+XROOTDFS_FUSE3="$FUSE3_SRC/build/bin/xrootdfs"
+
+fuse3_needs_build=true
+if [ -x "$XROOTDFS_FUSE3" ] && ldd "$XROOTDFS_FUSE3" 2>/dev/null | grep -q libfuse3 \
+   && [ -d "$FUSE3_SRC/.git" ]; then
+    local_commit=$(git -C "$FUSE3_SRC" rev-parse HEAD 2>/dev/null || echo "")
+    remote_commit=$(git ls-remote "$FUSE3_REPO" "refs/heads/$FUSE3_BRANCH" 2>/dev/null | cut -f1)
+    if [ -n "$local_commit" ] && [ "$local_commit" = "$remote_commit" ]; then
+        fuse3_needs_build=false
+        echo "fuse3 xrootdfs up to date at $XROOTDFS_FUSE3 (${local_commit:0:7})"
+    else
+        echo "fuse3 xrootdfs outdated (local=${local_commit:0:7} remote=${remote_commit:0:7}), rebuilding"
+    fi
+fi
+
+if $fuse3_needs_build; then
+    dnf install -y cmake gcc-c++ make git \
+        fuse3-devel xrootd-devel xrootd-client-devel \
+        zlib-devel openssl-devel libuuid-devel libxml2-devel \
+        readline-devel krb5-devel libcurl-devel json-c-devel libzip-devel
+    rm -rf "$FUSE3_SRC"
+    git clone --depth 1 -b "$FUSE3_BRANCH" \
+        "$FUSE3_REPO" "$FUSE3_SRC"
+    cmake -B "$FUSE3_SRC/build" -S "$FUSE3_SRC" \
+        -DENABLE_FUSE=ON -DFORCE_ENABLED=ON \
+        -DENABLE_PYTHON=OFF -DENABLE_MACAROONS=OFF -DENABLE_VOMS=OFF \
+        -DENABLE_XRDEC=OFF -DENABLE_SCITOKENS=OFF -DENABLE_TESTS=OFF \
+        -DCMAKE_BUILD_TYPE=Release
+    cmake --build "$FUSE3_SRC/build" \
+        --target xrootdfs XrdSec-6 XrdSecProt-6 XrdSecsss-6 \
+        -j"$(nproc)"
+    echo "  ok   fuse3 xrootdfs built at $XROOTDFS_FUSE3"
+    ldd "$XROOTDFS_FUSE3" | grep fuse
+fi
+ln -sf "$XROOTDFS_FUSE3" /usr/local/bin/xrootdfs
 
 # A compose restart policy only survives reboot if this unit is enabled; it
 # restarts containers marked always/unless-stopped at boot.
@@ -94,18 +149,38 @@ else
 fi
 
 echo
-echo "== Firewall =="
-if systemctl is-active --quiet firewalld; then
-    if firewall-cmd --permanent --query-port=1094/tcp >/dev/null 2>&1; then
-        echo "  ok   1094/tcp already open"
-    else
-        firewall-cmd --permanent --add-port=1094/tcp >/dev/null
-        echo "  added 1094/tcp"
+echo "== NIC ring buffers =="
+for nic in enp5s0 enp6s0; do
+    if ethtool -g "$nic" >/dev/null 2>&1; then
+        rx_max=$(ethtool -g "$nic" 2>/dev/null | awk '/Pre-set/{found=1} found && /^RX:/{print $2; exit}')
+        rx_cur=$(ethtool -g "$nic" 2>/dev/null | awk '/Current/{found=1} found && /^RX:/{print $2; exit}')
+        if [ "$rx_cur" != "$rx_max" ] && [ -n "$rx_max" ]; then
+            ethtool -G "$nic" rx "$rx_max"
+            echo "  set  $nic RX ring $rx_cur -> $rx_max"
+        else
+            echo "  ok   $nic RX ring = $rx_cur"
+        fi
     fi
+done
+
+echo
+echo "== Firewall =="
+# 1094/tcp: xrootd proxy. 443/tcp: GCS HTTPS. 50000-51000/tcp: GCS data channels.
+if systemctl is-active --quiet firewalld; then
+    for port_spec in 1094/tcp 443/tcp 50000-51000/tcp; do
+        if firewall-cmd --permanent --query-port="$port_spec" >/dev/null 2>&1; then
+            echo "  ok   $port_spec already open"
+        else
+            firewall-cmd --permanent --add-port="$port_spec" >/dev/null
+            echo "  added $port_spec"
+        fi
+    done
     firewall-cmd --reload >/dev/null
-    firewall-cmd --query-port=1094/tcp >/dev/null 2>&1 || warn "1094/tcp is not open at runtime"
+    for port_spec in 1094/tcp 443/tcp 50000-51000/tcp; do
+        firewall-cmd --query-port="$port_spec" >/dev/null 2>&1 || warn "$port_spec is not open at runtime"
+    done
 else
-    warn "firewalld is not running; port 1094/tcp not configured"
+    warn "firewalld is not running; ports not configured"
 fi
 
 echo
@@ -161,15 +236,93 @@ else
 fi
 
 echo
+echo "== Globus FUSE =="
+# xrootdfs mounts shire's two volumes for the GCS POSIX connector to read/write.
+# The FUSE mounts run on the host (not in the container) so GCS sees plain POSIX.
+
+# allow_other is required so the GCS container can access FUSE mounts owned by
+# astro-dtn.
+if grep -q '^user_allow_other' /etc/fuse.conf 2>/dev/null; then
+    echo "  ok   /etc/fuse.conf already has user_allow_other"
+else
+    echo "user_allow_other" > /etc/fuse.conf
+    chmod 644 /etc/fuse.conf
+    echo "  set  user_allow_other in /etc/fuse.conf"
+fi
+
+# Mountpoints for the two FUSE volumes.
+for mnt in /mnt/globus /mnt/globus/shire /mnt/globus/shiren; do
+    mkdir -p "$mnt"
+done
+chown "$DTN_UID:$DTN_GID" /mnt/globus /mnt/globus/shire /mnt/globus/shiren
+echo "  ok   /mnt/globus/{shire,shiren} owned by $DTN_UID:$DTN_GID"
+
+# The FUSE mounts authenticate to shire using the globus SSS keytab.
+GLOBUS_KEYTAB="$SECRETS_DIR/auth/sss-globus.keytab"
+if [ ! -e "$GLOBUS_KEYTAB" ]; then
+    echo "FATAL: $GLOBUS_KEYTAB not found" >&2
+    echo "Run shire-globus-setup on shire first, then re-run init.sh." >&2
+    exit 1
+fi
+echo "  ok   $GLOBUS_KEYTAB"
+
+# Install, enable, and start the systemd units for xrootdfs.
+# Restart if the unit files or the xrootdfs binary changed; otherwise just
+# ensure they are running.
+fuse_needs_restart=false
+for svc in xrootdfs-shire xrootdfs-shiren; do
+    src="$REPO_DIR/globus/${svc}.service"
+    dst="/etc/systemd/system/${svc}.service"
+    if ! cmp -s "$src" "$dst" 2>/dev/null; then
+        fuse_needs_restart=true
+    fi
+    install -m 0644 "$src" "$dst"
+done
+$fuse3_needs_build && fuse_needs_restart=true
+systemctl daemon-reload
+systemctl enable xrootdfs-shire.service xrootdfs-shiren.service
+if $fuse_needs_restart; then
+    echo "  restarting xrootdfs (unit files or binary changed)"
+    systemctl restart xrootdfs-shire.service xrootdfs-shiren.service
+else
+    systemctl start xrootdfs-shire.service xrootdfs-shiren.service 2>/dev/null || true
+fi
+echo "  ok   xrootdfs-shire and xrootdfs-shiren enabled and started"
+
+for unit in xrootdfs-shire xrootdfs-shiren; do
+    if ! systemctl is-active --quiet "$unit"; then
+        echo "FATAL: $unit failed to start" >&2
+        systemctl status --no-pager "$unit" >&2 || true
+        exit 1
+    fi
+done
+echo "  ok   both FUSE mounts active"
+
+# FUSE max_background / congestion_threshold default to 12/9 and are capped
+# there for unprivileged mounts.  Override via sysfs now that the mounts are up.
+FUSE_MAX_BG=128
+FUSE_CONGESTION=$((FUSE_MAX_BG * 3 / 4))
+for conn in /sys/fs/fuse/connections/*/; do
+    [ -d "$conn" ] || continue
+    echo "$FUSE_MAX_BG" > "$conn/max_background"
+    echo "$FUSE_CONGESTION" > "$conn/congestion_threshold"
+done
+echo "  ok   FUSE max_background=$FUSE_MAX_BG congestion_threshold=$FUSE_CONGESTION"
+
+echo
 echo "== SELinux =="
 if command -v getenforce >/dev/null && [ "$(getenforce)" != "Disabled" ]; then
     command -v semanage >/dev/null || dnf install -y policycoreutils-python-utils
     # The container needs to write to /var/log/xrootd, which is labeled var_log_t.
     # Relabel it as container_file_t so container_t can access it.
-    if ! semanage fcontext -l | grep -q '/var/log/xrootd'; then
-        semanage fcontext -a -t container_file_t '/var/log/xrootd(/.*)?'
-    fi
+    fcontexts=$(semanage fcontext -l 2>/dev/null || true)
+    for ctx_path in '/var/log/xrootd' '/mnt/globus' '/var/log/globus-connect-server'; do
+        if ! echo "$fcontexts" | grep -q "$ctx_path"; then
+            semanage fcontext -a -t container_file_t "${ctx_path}(/.*)?"
+        fi
+    done
     restorecon -Rv "$LOG_DIR" 2>/dev/null | sed 's/^/  /'
+    restorecon -Rv /mnt/globus 2>/dev/null | sed 's/^/  /'
     if [ "$(getenforce)" = "Permissive" ]; then
         setenforce 1
         sed -i 's/^SELINUX=permissive/SELINUX=enforcing/' /etc/selinux/config
@@ -187,6 +340,18 @@ mkdir -p "$LOG_DIR/rohan"
 chown "$DTN_UID:$DTN_GID" "$LOG_DIR" "$LOG_DIR/rohan"
 chmod 0755 "$LOG_DIR" "$LOG_DIR/rohan"
 echo "  ok   $LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+mkdir -p "$GCS_LOG_DIR"
+chown "$DTN_UID:$DTN_GID" "$GCS_LOG_DIR"
+chmod 0755 "$GCS_LOG_DIR"
+echo "  ok   $GCS_LOG_DIR owned by $DTN_UID:$DTN_GID"
+
+restorecon -Rv "$GCS_LOG_DIR" 2>/dev/null | sed 's/^/  /'
+
+echo
+echo "== Log rotation =="
+install -m 0644 "$REPO_DIR/logrotate-dtn.conf" /etc/logrotate.d/dtn
+echo "  ok   /etc/logrotate.d/dtn installed"
 
 echo
 echo "== Fail2ban =="
@@ -265,8 +430,21 @@ if mountpoint -q /service/shire; then
             warn "missing secret: $SECRETS_DIR/$f (see SECRETS.md)"
         fi
     done
+    # Globus keytab already checked (hard fail) in the FUSE section.
+    echo "  ok   $SECRETS_DIR/auth/sss-globus.keytab"
+    # Globus Connect Server secrets directory
+    if [ -d "$GCS_SECRETS_DIR" ]; then
+        echo "  ok   $GCS_SECRETS_DIR/"
+        if [ -e "$GCS_SECRETS_DIR/deployment-key.json" ]; then
+            echo "  ok   $GCS_SECRETS_DIR/deployment-key.json"
+        else
+            warn "missing: $GCS_SECRETS_DIR/deployment-key.json (created manually in Phase 4)"
+        fi
+    else
+        warn "missing: $GCS_SECRETS_DIR/ (see shire-globus-setup)"
+    fi
 else
-    warn "/service/shire is not mounted; the container cannot start without it"
+    warn "/service/shire is not mounted; containers cannot start without it"
 fi
 
 echo
@@ -276,3 +454,4 @@ else
     echo "init complete."
 fi
 echo "Next: podman compose -f compose.prod.yaml up -d --build"
+echo "      podman compose -f compose.globus.yaml up -d --build"

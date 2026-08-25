@@ -1,0 +1,87 @@
+2026-08-19  MT: xrootd advertise storage network hostname
+-----------------------------------------------------
+;:
+;: Problem
+;: -------
+;: xrootd on shire advertises itself as shire.astro.washington.edu in
+;: protocol responses (the default, derived from the system hostname).
+;: That name resolves to 10.159.0.12 (the campus NIC), so DTN FUSE
+;: clients that connect via the storage network (10.64.44.x) end up
+;: with control connections routed through the public network --
+;: losing the 28 Gbps storage path.
+;:
+;: Fix
+;: ---
+;: Set the XRDNET_IDENTITY environment variable in the systemd unit.
+;: The xrootd server uses XrdNetIdentity::FQN() during startup to
+;: determine its own address (XrdNetAddr constructor), which feeds
+;: into both ProtInfo.myName and XrdNetIF::SetIF() routing.  Setting
+;: XRDNET_IDENTITY=shire.infiniband makes the server resolve itself
+;: to 10.64.44.1 and advertise storage-network routes.
+;:
+;: Note: xrd.hostname is NOT a valid directive in xrootd v5.  It is
+;: silently ignored.  The environment variable is the correct mechanism.
+;:
+;: Source reference (xrootd 5.9.6):
+;:   src/XrdNet/XrdNetIdentity.cc:64  -- XRDNET_IDENTITY env check
+;:   src/XrdNet/XrdNetAddr.cc:97      -- FQN() used in addr constructor
+;:   src/Xrd/XrdConfig.cc:591         -- myIPAddr from XrdNetAddr(0)
+;:   src/Xrd/XrdConfig.cc:740         -- SetIF(myIPAddr, ...) for routes
+;:
+
+;: Pre-checks
+;: ----------
+
+;: 1. Confirm the xrootd unit name and that it is running:
+systemctl status xrootd@shire
+
+;: 2. Confirm shire.infiniband resolves locally:
+getent hosts shire.infiniband
+;: Expected: 10.64.44.1  shire.infiniband  shire.inf
+
+;: Change
+;: ------
+
+;: 3. Create a systemd drop-in to set XRDNET_IDENTITY:
+mkdir -p /etc/systemd/system/xrootd@shire.service.d
+cat > /etc/systemd/system/xrootd@shire.service.d/storage-net.conf <<'EOF'
+[Service]
+Environment=XRDNET_IDENTITY=shire.infiniband
+EOF
+
+;: 4. Reload systemd and restart xrootd:
+systemctl daemon-reload
+systemctl restart xrootd@shire
+
+;: Verification
+;: ------------
+
+;: 5. Confirm xrootd is running and the drop-in is loaded:
+systemctl status xrootd@shire
+;: Look for "Drop-In: /etc/systemd/system/xrootd@shire.service.d/storage-net.conf"
+
+;: 6. Confirm the route log shows shire.infiniband, not 10.159.0.12:
+grep -i 'route\|routing' /var/log/xrootd/shire/xrootd.log | tail -5
+;: Expected: Routing for shire.infiniband  (not shire.astro.washington.edu)
+;: Expected: Route ... Dest=[::10.64.44.1]:1095  (not 10.159.0.12)
+
+;: 7. From a DTN VM (rohan2), verify SSS connectivity still works:
+;:
+;:      XrdSecPROTOCOL=sss XrdSecsssKT=/service/shire/xrootd/auth/sss-globus.keytab \
+;:        xrdfs shire.infiniband:1095 ls /data/shire
+;:
+
+;: 8. Restart xrootdfs FUSE mounts on rohan2/rohan3 and verify all
+;:     connections use the storage network:
+;:
+;:      systemctl restart xrootdfs-shire xrootdfs-shiren
+;:      ss -tnp | grep 1095
+;:      # all connections should be to 10.64.44.1, none to 10.159.0.12
+;:
+
+;: Rollback
+;: --------
+;: Remove the drop-in and restart:
+rm /etc/systemd/system/xrootd@shire.service.d/storage-net.conf
+systemctl daemon-reload
+systemctl restart xrootd@shire

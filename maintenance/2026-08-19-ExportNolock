@@ -1,0 +1,108 @@
+2026-08-19  MT: xrootd export nolock for DTN FUSE access
+------------------------------------------------------
+;:
+;: Problem
+;: -------
+;: Globus Connect Server transfers through xrootdfs FUSE mounts fail
+;: intermittently with "Resource deadlock avoided" (EDEADLK).
+;:
+;: Root cause: xrootd's protocol-level file locking (XrdXrootdFileLock1)
+;: blocks readers when a writer has a file open.  The FUSE layer's
+;: asynchronous RELEASE creates a race -- GCS closes a file after writing,
+;: then immediately opens the same file for checksum verification.
+;: Because FUSE close() returns before the daemon has completed the
+;: server-side close, the new open arrives at shire while the write lock
+;: is still held.
+;:
+;: shire log confirms:
+;:   Input file /data/shire/globus-incoming/.../d-a-50MB.dat
+;:   is already opened by 1 writer; open denied.
+;:   (error 3003 = kXR_FileLocked -> EDEADLK)
+;:
+;: 72 occurrences observed in a single 50 GB test transfer.
+;:
+;: The lock is an application-level lock in the xrootd protocol handler
+;: (src/XrdXrootd/XrdXrootdFileLock1.cc), not a filesystem lock.  The
+;: underlying POSIX filesystem (xfs/ext4) handles concurrent access
+;: correctly on its own.  All writes are sequenced by GCS -- the
+;: "conflict" is a FUSE timing artifact, not a real concurrent access
+;: issue.
+;:
+;: Fix
+;: ---
+;: Add xrootd.export directives with 'nolock' for the exported paths.
+;: This disables the protocol-level read/write exclusive lock while
+;: preserving all other access controls (ofs.authorize + acc.authdb).
+;:
+;: The directive is: all.export <path> nolock
+;:   - 'nolock' skips Locker->Lock() entirely for matching paths
+;:   - 'mwfiles' (alternative) allows multiple writers but still blocks
+;:     readers during writes -- NOT sufficient for this issue
+;:   - all.export and xrootd.export both route to the same parser
+;:
+;: Source reference (xrootd 5.9.6):
+;:   src/XrdXrootd/XrdXrootdConfig.cc:1208  -- directive parsing
+;:   src/XrdXrootd/XrdXrootdXeq.cc:1633     -- lock check in open path
+;:   src/XrdXrootd/XrdXrootdFileLock1.cc     -- lock semantics
+;:
+
+;: Pre-checks
+;: ----------
+
+;: 1. Confirm current config uses all.export without xrootd.export:
+grep -E 'all.export|xrootd.export' /etc/xrootd/xrootd-shire.cfg
+;: Expected:
+;:   all.export /data/shire
+;:   all.export /nvme/shiren
+
+;: 2. Confirm the lock errors in the xrootd log:
+grep 'already opened' /var/log/xrootd/shire/xrootd.log | tail -5
+
+;: 3. Verify xrootd version supports xrootd.export nolock:
+xrootd -v
+;: (supported since xrootd 4.x)
+
+;: Change
+;: ------
+
+;: 4. Edit /etc/xrootd/xrootd-shire.cfg.  Change the export lines to:
+;:
+;:      all.export /data/shire nolock
+;:      all.export /nvme/shiren nolock
+;:
+
+;: 5. Restart xrootd:
+systemctl restart xrootd@shire
+
+;: Verification
+;: ------------
+
+;: 6. Confirm xrootd restarted cleanly:
+systemctl status xrootd@shire
+ss -tlnp | grep :1095
+
+;: 7. Confirm SSS auth still works from a DTN node (run on rohan2):
+;:
+;:      XrdSecPROTOCOL=sss XrdSecsssKT=/service/shire/xrootd/auth/sss-globus.keytab \
+;:        xrdfs shire.infiniband:1095 ls /data/shire
+;:
+
+;: 8. Run a Globus transfer and verify no "already opened" errors:
+grep 'already opened' /var/log/xrootd/shire/xrootd.log | tail -5
+
+;: 9. Confirm no EDEADLK errors on the Globus transfer activity page.
+
+;: Rollback
+;: --------
+;: Remove 'nolock' from the two all.export lines and restart:
+systemctl restart xrootd@shire
+
+;: Risk Assessment
+;: ---------------
+;: Low.  The protocol-level lock is a convenience feature that prevents
+;: accidental concurrent access.  In our deployment:
+;: - GCS is the only writer and sequences its own operations
+;: - The SSS auth + authdb still controls who can read/write what
+;: - The underlying filesystem provides its own concurrency guarantees
+;: - xrootd.export nolock is a well-established option used at large
+;:   HEP sites that run xrootdfs (its original target audience)

@@ -77,12 +77,14 @@ else
     fail "/etc/sysctl.d/90-network-tuning.conf missing (tuning won't survive reboot)"
 fi
 
-# Firewall port open
-if firewall-cmd --query-port=1094/tcp >/dev/null 2>&1; then
-    pass "firewall port 1094/tcp open"
-else
-    fail "firewall port 1094/tcp not open"
-fi
+# Firewall ports open
+for port_spec in 1094/tcp 443/tcp 50000-51000/tcp; do
+    if firewall-cmd --query-port="$port_spec" >/dev/null 2>&1; then
+        pass "firewall port $port_spec open"
+    else
+        fail "firewall port $port_spec not open"
+    fi
+done
 
 # NFS mount
 if mountpoint -q /service/shire 2>/dev/null; then
@@ -116,7 +118,7 @@ fi
 CONTAINER=$(podman ps --filter label=idac.service=xrootd-proxy --format '{{.Names}}' 2>/dev/null | head -1)
 if [ -z "$CONTAINER" ]; then
     # Fall back to checking by image or name pattern
-    CONTAINER=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i xrootd | head -1)
+    CONTAINER=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i xrootd | head -1) || true
 fi
 
 if [ -n "$CONTAINER" ]; then
@@ -508,6 +510,129 @@ if [ -d "$LOG_DIR" ]; then
     fi
 else
     fail "$LOG_DIR does not exist on host"
+fi
+
+echo ""
+echo "=== Globus Host Preparation ==="
+
+# FUSE configuration
+if grep -q '^user_allow_other' /etc/fuse.conf 2>/dev/null; then
+    pass "/etc/fuse.conf has user_allow_other"
+else
+    fail "/etc/fuse.conf missing user_allow_other"
+fi
+
+# FUSE mountpoints exist
+for mnt in /mnt/globus/shire /mnt/globus/shiren; do
+    if [ -d "$mnt" ]; then
+        pass "$mnt exists"
+    else
+        fail "$mnt does not exist"
+    fi
+done
+
+# Systemd unit files installed
+for unit in xrootdfs-shire.service xrootdfs-shiren.service; do
+    if [ -f "/etc/systemd/system/$unit" ]; then
+        pass "$unit installed"
+    else
+        fail "$unit not installed"
+    fi
+done
+
+# Globus FUSE keytab
+if [ -e /service/shire/xrootd/auth/sss-globus.keytab ]; then
+    pass "sss-globus.keytab present on NFS"
+else
+    warn "sss-globus.keytab missing (shire-globus-setup not yet run)"
+fi
+
+# GCS log directory on host (state dir is a named volume, not on the host)
+if [ -d /var/log/globus-connect-server ]; then
+    pass "/var/log/globus-connect-server exists"
+else
+    fail "/var/log/globus-connect-server does not exist"
+fi
+
+echo ""
+echo "=== Globus FUSE Mounts ==="
+
+FUSE_CHECKED=0
+for unit in xrootdfs-shire xrootdfs-shiren; do
+    if systemctl is-active --quiet "$unit" 2>/dev/null; then
+        FUSE_CHECKED=1
+        mnt="/mnt/globus/${unit#xrootdfs-}"
+        if mountpoint -q "$mnt" 2>/dev/null; then
+            pass "$unit active, $mnt is a mountpoint"
+            if ls "$mnt/" >/dev/null 2>&1; then
+                pass "$mnt is readable"
+            else
+                fail "$mnt is a mountpoint but not readable"
+            fi
+        else
+            fail "$unit is active but $mnt is not a mountpoint"
+        fi
+    fi
+done
+if [ "$FUSE_CHECKED" -eq 0 ]; then
+    echo "  (skipped — xrootdfs units not active)"
+fi
+
+echo ""
+echo "=== Globus Connect Server ==="
+
+GCS_CONTAINER=$(podman ps --filter label=idac.service=globus-connect-server --format '{{.Names}}' 2>/dev/null | head -1)
+if [ -z "$GCS_CONTAINER" ]; then
+    GCS_CONTAINER=$(podman ps --format '{{.Names}}' 2>/dev/null | grep -i globus | head -1)
+fi
+
+if [ -n "$GCS_CONTAINER" ]; then
+    pass "GCS container '$GCS_CONTAINER' is running"
+
+    # Restart policy
+    GCS_RESTART=$(podman inspect "$GCS_CONTAINER" --format '{{.HostConfig.RestartPolicy.Name}}' 2>/dev/null)
+    if [ "$GCS_RESTART" = "always" ] || [ "$GCS_RESTART" = "unless-stopped" ]; then
+        pass "GCS restart policy: $GCS_RESTART"
+    else
+        warn "GCS restart policy: ${GCS_RESTART:-unknown} (expected always or unless-stopped)"
+    fi
+
+    # Host networking
+    GCS_NET=$(podman inspect "$GCS_CONTAINER" --format '{{.HostConfig.NetworkMode}}' 2>/dev/null)
+    if [ "$GCS_NET" = "host" ]; then
+        pass "GCS network mode: host"
+    else
+        fail "GCS network mode: ${GCS_NET:-unknown} (expected host)"
+    fi
+
+    # Container hostname
+    GCS_HOSTNAME=$(podman exec "$GCS_CONTAINER" hostname 2>/dev/null || true)
+    if [ "$GCS_HOSTNAME" = "$HOST_FQDN" ]; then
+        pass "GCS container hostname matches host FQDN ($GCS_HOSTNAME)"
+    else
+        fail "GCS container hostname '$GCS_HOSTNAME' != host FQDN '$HOST_FQDN'"
+    fi
+
+    # Port 443 listening
+    if ss -tlnp | grep -q ':443 '; then
+        pass "port 443 listening"
+    else
+        warn "port 443 not listening (GCS node setup may not be complete)"
+    fi
+
+    # FUSE mounts visible inside container
+    if podman exec "$GCS_CONTAINER" test -d /mnt/globus/shire 2>/dev/null; then
+        pass "/mnt/globus/shire visible in GCS container"
+    else
+        warn "/mnt/globus/shire not visible in GCS container"
+    fi
+    if podman exec "$GCS_CONTAINER" test -d /mnt/globus/shiren 2>/dev/null; then
+        pass "/mnt/globus/shiren visible in GCS container"
+    else
+        warn "/mnt/globus/shiren not visible in GCS container"
+    fi
+else
+    echo "  (skipped — GCS container not running)"
 fi
 
 echo ""

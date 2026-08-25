@@ -1,0 +1,33 @@
+FROM docker.io/library/rockylinux:9
+
+# The DTN service account. Must match the FUSE mount owner on the host so the
+# GCS POSIX connector can read and write through xrootdfs.
+ARG DTN_UID=1725455
+ARG DTN_GID=2121725455
+ARG DTN_USER=astro-dtn
+
+# Globus Connect Server v5.4 repo + EPEL.
+RUN dnf install -y \
+        https://dl.fedoraproject.org/pub/epel/epel-release-latest-9.noarch.rpm \
+        https://downloads.globus.org/globus-connect-server/stable/installers/repo/rpm/globus-repo-latest.noarch.rpm \
+    && dnf install -y 'dnf-command(config-manager)' \
+    && dnf install -y globus-connect-server54 \
+    && dnf clean all
+
+# Service account — UID/GID must match the host's astro-dtn so the container
+# can access the FUSE mounts (owned by astro-dtn with allow_other).
+RUN groupadd -g ${DTN_GID} ${DTN_USER} 2>/dev/null || true && \
+    useradd -u ${DTN_UID} -g ${DTN_GID} -M -s /sbin/nologin ${DTN_USER} 2>/dev/null || true
+
+# GCS log directory (state dir is managed entirely by the GCS RPM).
+RUN mkdir -p /var/log/globus-connect-server
+
+# Boot-time service that imports the node identity from NFS and starts GCS.
+COPY globus/gcs-node-init.sh      /usr/local/bin/gcs-node-init.sh
+COPY globus/gcs-node-init.service /etc/systemd/system/gcs-node-init.service
+RUN chmod 0755 /usr/local/bin/gcs-node-init.sh && \
+    systemctl enable gcs-node-init.service
+
+# GCS manages Apache httpd, GridFTP, and GCS Manager as systemd services.
+# Podman sets --systemd=true automatically when CMD is /sbin/init.
+CMD ["/sbin/init"]

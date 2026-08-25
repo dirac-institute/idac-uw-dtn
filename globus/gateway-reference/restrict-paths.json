@@ -1,0 +1,11 @@
+{
+  "DATA_TYPE": "path_restrictions#1.0.0",
+  "none": [],
+  "read": [
+    "/mnt/globus"
+  ],
+  "read_write": [
+    "/mnt/globus/shire/globus-incoming",
+    "/mnt/globus/shiren/globus-incoming"
+  ]
+}

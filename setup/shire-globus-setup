@@ -1,0 +1,281 @@
+2026-08-XX  MT: Configure shire xrootd for Globus access
+--------------------------------------------------------
+Add a second SSS identity ("globus") with restricted access so that the
+DTN VMs can serve shire data through Globus Connect Server.  The existing
+xrootd instance and Rubin proxy access are unchanged.
+
+Changes:
+  1. Widen the xrootd export to cover /data/shire and /nvme/shiren
+  2. Add a "globus" SSS keytab entry
+  3. Update the authfile with globus access rules for both volumes
+  4. Create globus-incoming directories on both volumes
+  5. Deploy the globus keytab to the NFS share
+
+This file is intended for shire:/etc/@Maint/xrootd/GlobusSetup
+
+
+;: ---- 1. Widen xrootd export ----
+;:
+;: Currently shire exports only /data/shire/rubin-data.  Globus needs to
+;: read across all of /data/shire (subject to POSIX permissions and the
+;: authfile).  Widen the export so both the existing Rubin proxy and the
+;: new Globus path work through the same xrootd instance.
+;:
+;: The Rubin proxy is unaffected: its paths (/data/shire/rubin-data/...)
+;: are still under the widened export, and its SSS identity still has
+;: full access via the authfile.
+;:
+
+;: Edit /etc/xrootd/xrootd-shire.cfg, change:
+;:   all.export /data/shire/rubin-data
+;: to:
+;:   all.export /data/shire
+;:   all.export /nvme/shiren
+;:
+vi /etc/xrootd/xrootd-shire.cfg
+
+
+;: ---- 2. Generate globus SSS keytab ----
+;:
+;: Create a SEPARATE keytab file containing only the globus identity.
+;: This ensures the FUSE mount on the DTN VMs can only authenticate as
+;: "globus", never as "xrootd".  The key must also be present in shire's
+;: server keytab so shire can validate incoming connections.
+;:
+
+;: Generate the globus key into a new standalone keytab
+;:
+xrdsssadmin -k globus_secret -u globus -g nogroup add /etc/xrootd/auth/sss-globus.keytab
+chown xrootd:xrootd /etc/xrootd/auth/sss-globus.keytab
+chmod 0600 /etc/xrootd/auth/sss-globus.keytab
+
+;: Verify the new keytab
+;:
+xrdsssadmin list /etc/xrootd/auth/sss-globus.keytab
+#>      Number Len Date/Time Created Expires  Keyname User & Group
+#>      ------ --- --------- ------- -------- -------
+#>           1  32 ......... -------- globus_secret globus nogroup
+
+;: Install the same key into shire's main server keytab so shire can
+;: authenticate BOTH the xrootd identity (Rubin proxy) and the globus
+;: identity (FUSE mount).
+;:
+;: xrdsssadmin has no merge/import subcommand.  The keytab files are
+;: plain text (one line per key entry), so merge by copying the globus
+;: line from sss-globus.keytab into sss.keytab with a text editor.
+;: Ensure sss.keytab ends up with both key lines.
+;:
+vi /etc/xrootd/auth/sss.keytab
+
+;: After merging, verify shire's keytab has both keys:
+;:
+xrdsssadmin list /etc/xrootd/auth/sss.keytab
+#>      Number Len Date/Time Created Expires  Keyname User & Group
+#>      ------ --- --------- ------- -------- -------
+#>           1  32 09/24/25 15:24:42 -------- xrootd_secret xrootd nogroup
+#>           2  32 ......... -------- globus_secret globus nogroup
+
+
+;: ---- 3. Update authfile ----
+;:
+;: Add globus access rules.  The authfile uses first-match on path
+;: prefixes, so specific paths must come before generic ones.
+;:
+;: Access model for the globus identity:
+;:   - DENY everything under /data/shire/rubin-data  (Rubin-only)
+;:   - ALLOW write to /data/shire/globus-incoming    (Globus uploads)
+;:   - ALLOW read+list to /data/shire               (everything else)
+;:   - ALLOW write to /nvme/shiren/globus-incoming   (Globus uploads, NVMe)
+;:   - ALLOW read+list to /nvme/shiren              (NVMe storage)
+;:
+;: At the POSIX layer, shire's xrootd process (uid 194, not in any
+;: special groups) can only read world-readable content anyway, so the
+;: authfile deny on rubin-data is belt-and-suspenders — the truly
+;: private dirs in rubin-data are also POSIX-blocked.
+;:
+
+;: Edit /etc/xrootd/auth/authfile
+;: Add globus rules BELOW the existing xrootd line:
+;:
+vi /etc/xrootd/auth/authfile
+
+;: The authfile format requires ONE line per identity with all
+;: path/permission pairs on that line.  Multiple `u globus` lines
+;: cause "duplicate rule for id" errors and authorization init failure.
+;:
+;: The file should read:
+;:
+;:   # Rubin proxy — full access to rubin-data, deny everything else
+;:   u xrootd /data/shire/rubin-data a /data/shire -a
+;:
+;:   # Globus — restricted access (all on one line)
+;:   u globus /data/shire/rubin-data -a /data/shire/globus-incoming a /data/shire rl /nvme/shiren/globus-incoming a /nvme/shiren rl
+;:
+;: The xrootd identity needs an explicit deny on /data/shire because the
+;: export was widened.  Without it, the Rubin proxy would have access to
+;: the full export.  First-match applies: rubin-data `a` is matched
+;: before the broader /data/shire `-a`.
+;:
+;: Note: xrootd reloads the authfile periodically (acc.authrefresh)
+;: without needing a restart.  But since we also changed the export
+;: and keytab, we restart the service anyway (see step 5).
+
+
+;: ---- 4. Create globus-incoming directories ----
+;:
+;: These are where Globus uploads land.  Owned by xrootd (uid 194) so
+;: the xrootd process can write to them.  World-readable so users can
+;: verify their uploads through the FUSE mount.
+;:
+
+;: On /data/shire (1.4PB HDD RAID):
+;:
+mkdir /data/shire/globus-incoming
+chown xrootd:xrootd /data/shire/globus-incoming
+chmod 0755 /data/shire/globus-incoming
+
+ls -ld /data/shire/globus-incoming
+#> drwxr-xr-x. 2 xrootd xrootd 6 ... /data/shire/globus-incoming
+
+;: On /nvme/shiren (14TB NVMe RAID0):
+;:
+mkdir /nvme/shiren/globus-incoming
+chown xrootd:xrootd /nvme/shiren/globus-incoming
+chmod 0755 /nvme/shiren/globus-incoming
+
+ls -ld /nvme/shiren/globus-incoming
+#> drwxr-xr-x. 2 xrootd xrootd 6 ... /nvme/shiren/globus-incoming
+
+
+;: ---- 5. Deploy secrets to NFS share ----
+;:
+;: The DTN VMs read secrets from the NFS share at
+;: /data/shire/@Service/rohan/data/ (mounted on the VMs as /service/shire/).
+;: xrootd secrets are under xrootd/auth/; Globus secrets get their own
+;: directory alongside it.
+;:
+;: Ownership is astro-dtn so the FUSE process and GCS container (both
+;: running as astro-dtn) can read through the NFS mount (root_squash).
+;:
+
+;: Deploy the globus keytab alongside the existing xrootd keytab
+;:
+;: astro-dtn should exist on shire, rohan1, and rohan2.  If it doesn't,
+;: something is wrong — get in touch before proceeding.
+;:
+cp /etc/xrootd/auth/sss-globus.keytab \
+   /data/shire/@Service/rohan/data/xrootd/auth/sss-globus.keytab
+chown astro-dtn:astro-dtn \
+   /data/shire/@Service/rohan/data/xrootd/auth/sss-globus.keytab
+chmod 0600 \
+   /data/shire/@Service/rohan/data/xrootd/auth/sss-globus.keytab
+
+;: Create the globus secrets directory for GCS-specific secrets
+;: (deployment-key.json will be placed here MANUALLY by the operator
+;: during GCS setup — see GLOBUS-PLAN.md Phase 4)
+;:
+;: Directory is 0755 so root on the DTN VMs can traverse it without
+;: becoming astro-dtn; individual secret files inside are 0600.
+;:
+mkdir -p /data/shire/@Service/rohan/data/globus
+chown astro-dtn:astro-dtn /data/shire/@Service/rohan/data/globus
+chmod 0755 /data/shire/@Service/rohan/data/globus
+
+ls -la /data/shire/@Service/rohan/data/xrootd/auth/
+#> -rw-------. 1 astro-dtn astro-dtn 146 ... sss.keytab
+#> -rw-------. 1 astro-dtn astro-dtn ... ... sss-globus.keytab
+
+ls -la /data/shire/@Service/rohan/data/
+#> drwxr-xr-x. ... astro-dtn astro-dtn ... globus
+#> drwxr-xr-x. ... astro-dtn astro-dtn ... xrootd
+
+;: On the DTN VMs, these appear as:
+;:   /service/shire/xrootd/auth/sss-globus.keytab  (FUSE mount keytab)
+;:   /service/shire/globus/                         (GCS secrets dir)
+;:   /service/shire/globus/deployment-key.json      (after Phase 4)
+
+
+;: ---- 6. Restart xrootd and verify ----
+;:
+;: The export change requires a restart (authfile changes would be
+;: picked up automatically, but the keytab and export changes need it).
+;:
+systemctl restart xrootd@shire
+
+;: Verify xrootd is running
+;:
+systemctl status xrootd@shire
+ss -tlnp | grep 1095
+
+;: IMPORTANT: When testing with xrdfs/xrdcp, use a keytab containing
+;: ONLY the identity you want to test.  SSS picks the first key in the
+;: keytab regardless of what username you put in the URL.  The merged
+;: server keytab (sss.keytab) has both keys and will always auth as
+;: whichever identity appears first.
+;:
+;: For testing on shire itself:
+;:   xrootd identity: use /data/shire/@Service/rohan/data/xrootd/auth/sss.keytab (xrootd-only)
+;:   globus identity: use /etc/xrootd/auth/sss-globus.keytab (globus-only)
+;:
+;: For testing from a DTN VM:
+;:   xrootd identity: use /service/shire/xrootd/auth/sss.keytab
+;:   globus identity: use /service/shire/xrootd/auth/sss-globus.keytab
+
+;: Verify the existing Rubin proxy still works:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/data/shire/@Service/rohan/data/xrootd/auth/sss.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
+#> Should list rubin-data contents.
+
+;: Verify xrootd identity is denied outside rubin-data:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/data/shire/@Service/rohan/data/xrootd/auth/sss.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire
+#> Should fail with permission denied.
+
+;: Verify globus can list /data/shire:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire
+#> Should list /data/shire contents.
+
+;: Verify globus is denied rubin-data:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/rubin-data
+#> Should fail with permission denied.
+
+;: Verify globus can write to globus-incoming:
+;:
+echo "test" | XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdcp - root://shire.astro.washington.edu:1095//data/shire/globus-incoming/.globus-test
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/globus-incoming
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 rm /data/shire/globus-incoming/.globus-test
+#> Should write, list, and delete successfully.
+
+;: Verify a private directory is unreadable by globus (POSIX enforcement):
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /data/shire/kbmod
+#> Should fail — /data/shire/kbmod is mode 0770, xrootd uid 194 is not
+#> the owner or in the group.
+
+;: ---- Verify /nvme/shiren access ----
+
+;: Verify globus can list /nvme/shiren:
+;:
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren
+#> Should list /nvme/shiren contents.
+
+;: Verify globus can write to shiren globus-incoming:
+;:
+echo "test" | XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdcp - root://shire.astro.washington.edu:1095//nvme/shiren/globus-incoming/.globus-test
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 ls /nvme/shiren/globus-incoming
+XrdSecPROTOCOL=sss XrdSecSSSKT=/etc/xrootd/auth/sss-globus.keytab \
+  xrdfs shire.astro.washington.edu:1095 rm /nvme/shiren/globus-incoming/.globus-test
+#> Should write, list, and delete successfully.
