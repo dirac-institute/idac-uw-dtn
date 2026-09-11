@@ -94,12 +94,14 @@ else
 fi
 
 # MTU check
-MTU_ENP6S0=$(ip link show enp6s0 2>/dev/null | grep -oP 'mtu \K[0-9]+' || echo "0")
-if [ "$MTU_ENP6S0" -ge 9000 ]; then
-    pass "enp6s0 MTU = $MTU_ENP6S0"
-else
-    warn "enp6s0 MTU = $MTU_ENP6S0 (expected 9000 for jumbo frames on storage network)"
-fi
+for iface in enp5s0 enp6s0; do
+    iface_mtu=$(ip link show "$iface" 2>/dev/null | grep -oP 'mtu \K[0-9]+' || echo "0")
+    if [ "$iface_mtu" -ge 9000 ]; then
+        pass "$iface MTU = $iface_mtu"
+    else
+        warn "$iface MTU = $iface_mtu (expected 9000 for jumbo frames)"
+    fi
+done
 
 echo ""
 echo "=== Podman / Container ==="
