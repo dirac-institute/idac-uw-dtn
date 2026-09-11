@@ -137,16 +137,43 @@ check_sysctl net.core.default_qdisc fq
 
 echo
 echo "== MTU =="
-if ip link show "$STORAGE_IF" >/dev/null 2>&1; then
-    mtu="$(ip -o link show "$STORAGE_IF" | grep -oP 'mtu \K[0-9]+')"
-    if [ "$mtu" -ge 9000 ]; then
-        echo "  ok   $STORAGE_IF MTU = $mtu"
-    else
-        warn "$STORAGE_IF MTU = $mtu (expected 9000 for jumbo frames to shire)"
+DMZ_IF="${DMZ_IF:-enp5s0}"
+
+for iface in "$DMZ_IF" "$STORAGE_IF"; do
+    if ! ip link show "$iface" >/dev/null 2>&1; then
+        warn "interface $iface not present"
+        continue
     fi
-else
-    warn "storage interface $STORAGE_IF not present"
-fi
+
+    # Persist MTU 9000 in the NetworkManager connection profile so it survives
+    # reboots, then apply it live.
+    nm_conn="$(nmcli -t -f NAME,DEVICE connection show 2>/dev/null \
+               | awk -F: -v dev="$iface" '$2 == dev {print $1; exit}')"
+    if [ -z "$nm_conn" ]; then
+        warn "$iface has no NetworkManager connection profile; setting MTU ephemerally"
+        ip link set "$iface" mtu 9000 2>/dev/null \
+            && echo "  set  $iface MTU 9000 (ephemeral — no NM profile)" \
+            || warn "$iface MTU unchanged (ip link set failed — check PF MTU on hypervisor)"
+        continue
+    fi
+
+    nm_mtu="$(nmcli -t -f 802-3-ethernet.mtu connection show "$nm_conn" 2>/dev/null | cut -d: -f2)"
+    live_mtu="$(ip -o link show "$iface" | grep -oP 'mtu \K[0-9]+')"
+
+    if [ "$nm_mtu" = "9000" ] && [ "$live_mtu" -ge 9000 ]; then
+        echo "  ok   $iface MTU = $live_mtu (persistent)"
+    else
+        if [ "$nm_mtu" != "9000" ]; then
+            nmcli connection modify "$nm_conn" 802-3-ethernet.mtu 9000
+            echo "  set  $iface NM profile MTU 9000 (was ${nm_mtu:-auto})"
+        fi
+        if [ "$live_mtu" -lt 9000 ]; then
+            nmcli connection up "$nm_conn" >/dev/null 2>&1 \
+                && echo "  set  $iface live MTU 9000 (was $live_mtu)" \
+                || warn "$iface NM profile updated but activation failed — check PF MTU on hypervisor"
+        fi
+    fi
+done
 
 echo
 echo "== NIC ring buffers =="
