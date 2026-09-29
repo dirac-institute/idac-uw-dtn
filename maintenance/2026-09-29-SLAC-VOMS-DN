@@ -49,8 +49,13 @@
 ;: working once the old cert expires.
 ;:
 ;: The file is committed at prod/vomsdir/lsst/voms.slac.stanford.edu.lsc and
-;: Dockerfile.prod copies it over the vo-client copy. Bare-metal rohan is
-;: not built from this repo and is edited in place (steps 5-7).
+;: Dockerfile.prod copies it over the vo-client copy.
+;:
+;: Scope: only the containerized proxies on rohan1..rohan5 need this. They
+;: are the only hosts that accept GSI/VOMS from outside; bare-metal rohan
+;: has been retired. Everything behind the proxies (the proxy to shire, and
+;: the Globus xrootdfs mounts to shire) authenticates with SSS and never
+;: sees VOMS.
 ;:
 ;: No restart is needed. libXrdVoms builds a fresh vomsdata for every
 ;: handshake and the VOMS library re-opens the .lsc each time. GSI's
@@ -72,59 +77,41 @@
 ;: two-chain file accepts both.
 ;:
 
-;: Pre-checks (on each node; inside the container prefix with
-;:   podman exec xrootd-proxy ...)
+;: Pre-checks (on each of rohan1..rohan5)
 ;: ----------
 
-;: 1. What is installed:
-rpm -q vo-client osg-ca-certs voms xrootd-voms
-cat /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
-;: Expected today: vo-client-142-2 and the old two-line chain.
+;: 1. What is installed in the container:
+podman exec xrootd-proxy rpm -q vo-client osg-ca-certs voms xrootd-voms
+podman exec xrootd-proxy cat /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
+;: Expected before the change: vo-client-142-2 and the old two-line chain.
 
 ;: 2. SLAC's new issuing CA is trusted (needs osg-ca-certs >= 1.142).
 ;:    Without it the .lsc change alone does not help:
-for f in /etc/grid-security/certificates/*.0; do
-    openssl x509 -in "$f" -noout -subject -nameopt compat
-done | grep -F 'InCommon RSA IGTF Server CA 4'
+podman exec xrootd-proxy sh -c 'for f in /etc/grid-security/certificates/*.0; do
+    openssl x509 -in "$f" -noout -subject -nameopt compat; done' \
+    | grep -F 'InCommon RSA IGTF Server CA 4'
 ;: Expected: subject=/C=US/O=Internet2/CN=InCommon RSA IGTF Server CA 4
-;: If missing: dnf update osg-ca-certs (bare metal) or rebuild the image
-;: with --no-cache (containers), then re-check.
+;: If missing: rebuild the image with --no-cache so dnf fetches a current
+;: osg-ca-certs, then re-check.
 
 ;: 3. Nothing overrides the default vomsdir:
-systemctl show xrootd@rohan -p Environment | grep -o 'X509_VOMS_DIR=[^ ]*'   # bare metal
-podman exec xrootd-proxy printenv X509_VOMS_DIR                             # containers
-;: Expected: no output from either.
+podman exec xrootd-proxy printenv X509_VOMS_DIR
+;: Expected: no output.
 
-;: 4. Is the change already biting? Count failures and successes:
+;: 4. Is the change already biting? Count failures and successes (the log
+;:    is bind-mounted to the host):
 grep -c 'retrieval FAILED: Cannot verify AC signature' /var/log/xrootd/rohan/xrootd.log
 grep -c 'found VO: lsst' /var/log/xrootd/rohan/xrootd.log
 
-;: Change -- bare-metal rohan
-;: -------------------------
+;: Change
+;: ------
 
-;: 5. Back up and install the new .lsc (copy it from a checkout of this repo):
-cp -p /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc \
-      /root/voms.slac.stanford.edu.lsc.vo-client-142-2
-install -m 0644 -o root -g root prod/vomsdir/lsst/voms.slac.stanford.edu.lsc \
-      /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
-
-;: 6. Optional, client side only: update /etc/vomses to match SLAC's notice:
-sed -i.bak 's#^"lsst" "voms.slac.stanford.edu" "15003" "[^"]*"#"lsst" "voms.slac.stanford.edu" "15003" "/DC=org/DC=incommon/C=US/ST=California/L=Stanford/O=Stanford University/CN=voms.slac.stanford.edu"#' /etc/vomses
-
-;: 7. vo-client packages vomsdir and vomses as %config(noreplace), so a
-;:    later "dnf update vo-client" keeps our files and writes its own as
-;:    .rpmnew. rpm -V will now flag them as modified; that is expected:
-rpm -V vo-client
-
-;: Change -- containerized DTN VMs (rohan1..rohan5)
-;: ------------------------------------------------
-
-;: 8. Pull this change and rebuild. Only the layers from the COPY onward
+;: 5. Pull this change and rebuild. Only the layers from the COPY onward
 ;:    rebuild; the cached dnf layer (and its osg-ca-certs) is kept:
 git pull
 podman compose -f compose.prod.yaml up -d --build
 
-;: 9. Optional stopgap if a VM cannot be rebuilt right away. This takes
+;: 6. Optional stopgap if a VM cannot be rebuilt right away. This takes
 ;:    effect immediately but is lost when the container is re-created:
 podman cp prod/vomsdir/lsst/voms.slac.stanford.edu.lsc \
     xrootd-proxy:/etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
@@ -132,19 +119,19 @@ podman cp prod/vomsdir/lsst/voms.slac.stanford.edu.lsc \
 ;: Verification
 ;: ------------
 
-;: 10. Deployment checks. verify.sh now confirms the .lsc lists the new DN,
+;: 7. Deployment checks. verify.sh now confirms the .lsc lists the new DN,
 ;:     that CA 4 is a trust anchor, and that no AC-validation failures have
 ;:     been logged since xrootd started:
 sudo bash verify.sh
 
-;: 11. Offline test against the exact file and VOMS library in the image:
+;: 8. Offline test against the exact file and VOMS library in the image:
 podman run --rm --user 0 -v "$PWD/tests/voms-lsc:/t:ro,Z" \
     idac-uw-dtn/xrootd-proxy:latest bash -c \
     'dnf -y -q install voms-clients-cpp voms-devel gcc-c++ &&
      /t/run.sh /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc'
 ;: Expected: two PASS lines, exit 0.
 
-;: 12. End to end. This needs an LSST VO member, since we hold no LSST
+;: 9. End to end. This needs an LSST VO member, since we hold no LSST
 ;:     credentials. Plain membership is enough for a read ("o lsst ... rl"
 ;:     in prod/authfile). With an updated /etc/vomses on their side:
 ;:
@@ -162,24 +149,24 @@ tail -f /var/log/xrootd/rohan/xrootd.log | grep --line-buffered -E 'XrdVoms|foun
 ;:     A proxy minted before SLAC's switch carries an AC signed by the old
 ;:     cert; either works with the two-chain file.
 
-;: 13. Afterwards, watch real traffic (SLAC FTS/Rucio). Step 4's counts
+;: 10. Afterwards, watch real traffic (SLAC FTS/Rucio). Step 4's counts
 ;:     should show new "found VO: lsst" lines and no new "Cannot verify AC
 ;:     signature" lines.
 
 ;: Rollback
 ;: --------
-;: Bare metal:
-cp -p /root/voms.slac.stanford.edu.lsc.vo-client-142-2 \
-      /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
-mv /etc/vomses.bak /etc/vomses
-;: Containers: revert this commit and "podman compose -f compose.prod.yaml
-;: up -d --build". The bare-metal rollback needs no restart.
+;: Revert this commit and rebuild:
+git revert <this commit>
+podman compose -f compose.prod.yaml up -d --build
+;: A step-6 stopgap on a VM that was never rebuilt is undone by re-creating
+;: the container from its existing image:
+podman compose -f compose.prod.yaml up -d --force-recreate
 
 ;: Follow-up
 ;: ---------
 ;: - Once vo-client ships the new DN (a release after 142-2), check whether
 ;:   its .lsc matches ours. If it does, delete prod/vomsdir/ and the COPY
-;:   and sed in Dockerfile.prod. On bare metal, move the .rpmnew into place.
+;:   and sed in Dockerfile.prod.
 ;: - Remove the old chain once SLAC's old certificate has expired.
 ;: - Related but separate: our own InCommon host certificate expires
 ;:   2026-10-02 (SECRETS.md). Its replacement will presumably come from the
