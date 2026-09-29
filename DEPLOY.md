@@ -21,7 +21,7 @@ sudo bash verify.sh
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
-| `verify.sh` | 25 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
+| `verify.sh` | Post-deploy checks, including a write round-trip to shire and LSST VOMS trust (SLAC `.lsc`, issuing CA, logged AC failures). `--gsi-write` adds 4 more that drive a full client-to-backend write. |
 | `SECRETS.md` | What must exist on `/service/shire` and how to put it there. |
 | `logrotate-dtn.conf` | Caps xrootd and GCS logs at ~500MB each (100MB x 4 rotated + active). |
 
@@ -29,7 +29,8 @@ Directories:
 
 | Directory | Contents |
 |---|---|
-| `prod/` | xrootd proxy config and helpers deployed into the container. |
+| `prod/` | xrootd proxy config and helpers deployed into the container. `prod/vomsdir/` overrides VOMS trust files from the `vo-client` RPM (see `maintenance/2026-09-29-SLAC-VOMS-DN`). |
+| `tests/` | Offline tests; `tests/voms-lsc/run.sh` checks the SLAC `.lsc` against the VOMS library without real credentials. |
 | `globus/` | Per-node GCS deployment files: systemd units, node-init scripts. `gateway-reference/` holds checked-in copies of gateway config that lives on Globus's servers. |
 | `setup/` | First-time shire-side setup instructions. |
 | `maintenance/` | Date-stamped records of completed system changes (e.g. shire config changes). |

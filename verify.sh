@@ -313,6 +313,54 @@ else
     fail "could not parse cert path from sec.protocol gsi line"
 fi
 
+# LSST VOMS trust. libXrdVoms validates the VOMS attribute certificate in every
+# client proxy against the vomsdir .lsc (the VOMS server's DN and issuer) and
+# the IGTF trust dir. If either is stale, LSST users still authenticate -- by DN
+# alone, since -vomsfun only *extracts* attributes -- but carry no VO, so the
+# lsst/lsstddmopr authfile rules stop matching and they get "permission
+# denied". SLAC rotated its VOMS server cert in Sep 2026; see
+# maintenance/2026-09-29-SLAC-VOMS-DN.
+SLAC_LSC=/etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
+SLAC_VOMS_DN='/DC=org/DC=incommon/C=US/ST=California/L=Stanford/O=Stanford University/CN=voms.slac.stanford.edu'
+SLAC_VOMS_CA='/C=US/O=Internet2/CN=InCommon RSA IGTF Server CA 4'
+LSC=$(podman exec "$CONTAINER" cat "$SLAC_LSC" 2>/dev/null || true)
+if grep -qxF "$SLAC_VOMS_DN" <<<"$LSC" && grep -qxF "$SLAC_VOMS_CA" <<<"$LSC"; then
+    pass "$SLAC_LSC lists SLAC's current VOMS DN and issuer"
+else
+    fail "$SLAC_LSC does not list $SLAC_VOMS_DN issued by $SLAC_VOMS_CA -- LSST VOMS attributes will be rejected"
+fi
+
+# The .lsc only names the issuer; the issuing CA itself must be a trust anchor
+# (osg-ca-certs >= 1.142), or validation fails with "unable to get local issuer".
+# Captured first rather than piped: under pipefail, grep -q exiting early would
+# SIGPIPE the loop and turn a match into a failure.
+CA_SUBJECTS=$(podman exec "$CONTAINER" sh -c 'for f in /etc/grid-security/certificates/*.0; do
+        openssl x509 -in "$f" -noout -subject -nameopt compat; done' 2>/dev/null || true)
+if grep -qxF "subject=$SLAC_VOMS_CA" <<<"$CA_SUBJECTS"; then
+    pass "IGTF trust dir contains $SLAC_VOMS_CA"
+else
+    fail "IGTF trust dir lacks $SLAC_VOMS_CA -- update osg-ca-certs (needs >= 1.142)"
+fi
+
+# Real AC-validation failures since xrootd last started. "Cannot verify AC
+# signature" excludes plain proxies with no VOMS extension at all, such as the
+# one this script uses above. Relies on the libXrdVoms "dbg" option in the
+# config, which is what makes these failures get logged.
+XRD_LOG=/var/log/xrootd/rohan/xrootd.log
+if [ -f "$XRD_LOG" ]; then
+    VOMS_FAILS=$(awk '/initialization started\./ && !/TLS initialization/ {n = 0; last = ""}
+                      /retrieval FAILED: Cannot verify AC signature/ {n++; last = $0}
+                      END {print n + 0; print last}' "$XRD_LOG")
+    VOMS_FAIL_COUNT=$(head -n 1 <<<"$VOMS_FAILS")
+    if [ "$VOMS_FAIL_COUNT" -eq 0 ]; then
+        pass "no VOMS AC-validation failures in $XRD_LOG since xrootd started"
+    else
+        warn "$VOMS_FAIL_COUNT VOMS AC-validation failure(s) since xrootd started; latest: $(tail -n 1 <<<"$VOMS_FAILS")"
+    fi
+else
+    warn "$XRD_LOG not found; skipped VOMS failure scan"
+fi
+
 if [ "$GSI_WRITE" -eq 1 ]; then
 echo ""
 echo "=== End-to-End GSI Write (--gsi-write) ==="

@@ -32,6 +32,23 @@ RUN dnf install -y \
         openssl \
         && dnf clean all
 
+# LSST VOMS trust for voms.slac.stanford.edu. SLAC's VOMS server certificate
+# moved to a new DN (adds L=Stanford) issued by InCommon RSA IGTF Server CA 4,
+# and vo-client (<= 142-2) still ships only the old chain, so VOMS attributes
+# from SLAC fail to validate and LSST users lose their authfile grants. This
+# .lsc lists the new chain and then, after the VOMS "NEXT CHAIN" separator, the
+# old one, so ACs signed before and after the switch both validate. Drop the old
+# chain -- or this override entirely -- once vo-client ships the new DN. See
+# maintenance/2026-09-29-SLAC-VOMS-DN.
+COPY prod/vomsdir/lsst/voms.slac.stanford.edu.lsc \
+     /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc
+# /etc/vomses is only read by VOMS clients (voms-proxy-init), never by the
+# server, but keep it consistent with SLAC's notice. The grep fails the build if
+# the sed stopped matching.
+RUN chmod 0644 /etc/grid-security/vomsdir/lsst/voms.slac.stanford.edu.lsc && \
+    sed -i 's#^"lsst" "voms.slac.stanford.edu" "15003" "[^"]*"#"lsst" "voms.slac.stanford.edu" "15003" "/DC=org/DC=incommon/C=US/ST=California/L=Stanford/O=Stanford University/CN=voms.slac.stanford.edu"#' /etc/vomses && \
+    grep -qF '"lsst" "voms.slac.stanford.edu" "15003" "/DC=org/DC=incommon/C=US/ST=California/L=Stanford/O=Stanford University/CN=voms.slac.stanford.edu" "lsst"' /etc/vomses
+
 # Service account and the directory layout production expects. Bind mounts land
 # on top of certs/, auth/sss.keytab and macaroons/ at runtime.
 RUN groupadd -g ${DTN_GID} ${DTN_USER} && \
