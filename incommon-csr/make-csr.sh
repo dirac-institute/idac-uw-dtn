@@ -105,6 +105,11 @@ as_svc openssl req -in "$STAGE/$CN.req" -noout -verify >/dev/null 2>&1 || die "C
 csr_pub="$(as_svc openssl req -in "$STAGE/$CN.req" -noout -pubkey)"
 key_pub="$(as_svc openssl pkey -in "$STAGE/$CN-key.pem" -pubout)"
 [[ "$csr_pub" == "$key_pub" ]] || die "CSR public key does not match generated key"
+# We once shipped an EC key. Require RSA in both the key and the CSR.
+if ! as_svc openssl rsa -in "$STAGE/$CN-key.pem" -check -noout 2>/dev/null | grep -qx 'RSA key ok' \
+   || ! as_svc openssl req -in "$STAGE/$CN.req" -noout -text | grep -q 'Public Key Algorithm: rsaEncryption'; then
+    die "key/CSR is not RSA"
+fi
 
 # ---- Move into place with final names and modes (still as the service uid) ----
 as_svc chmod 0600 "$STAGE/$CN-key.pem"
