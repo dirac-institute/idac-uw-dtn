@@ -76,11 +76,13 @@ So one cert/key pair on the shared path serves every DTN VM, and the generic
 per-host edits.
 
 If a VM ever needs its own certificate, drop it in a per-host directory and point
-the compose file at it — no config change required:
+the compose file at it by adding a line to that host's `.env` (init.sh only
+rewrites the `DTN_FQDN` line, so it persists), then redeploy — no config change
+required:
 
 ```bash
-XROOTD_CERT_DIR=/service/shire/xrootd/certs/rohan2.astro.washington.edu \
-    podman compose -f compose.prod.yaml up -d
+echo XROOTD_CERT_DIR=/service/shire/xrootd/certs/rohan2.astro.washington.edu >> .env
+./deploy.sh
 ```
 
 Note that `hostcert.pem` must be the **server certificate only**. Production uses

@@ -1,6 +1,8 @@
 # Production xrootd proxy for IDAC-UW DTN VMs.
 #
-#   podman compose -f compose.prod.yaml up -d --build
+# Deployed by ./deploy.sh, which decides which hosts run it (currently rohan1
+# only). Don't `podman compose -f` this file by hand on a host that runs more
+# than one compose file.
 #
 # Host networking is deliberate: the container binds the VM's 10G NIC directly
 # so there is no NAT or bridge in the data path. Access control is handled at

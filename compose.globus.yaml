@@ -1,9 +1,9 @@
 # Globus Connect Server for IDAC-UW DTN VMs.
 #
-#   podman compose -f compose.globus.yaml up -d --build
+# Deployed by ./deploy.sh on every DTN (rohan1..rohan3).
 #
-# Separate from the xrootd proxy compose file so GCS can be brought up/down
-# independently. Host networking is required for GCS (HTTPS on 443, data
+# Separate from the xrootd proxy compose file because not every host runs the
+# proxy; deploy.sh picks the files per host. Host networking is required for GCS (HTTPS on 443, data
 # channels on 50000-51000).
 #
 # Secrets are never baked into the image; the deployment key is bind-mounted

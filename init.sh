@@ -3,7 +3,7 @@
 #
 #   git clone <this repo> && cd idac-uw-dtn
 #   sudo ./init.sh
-#   podman compose -f compose.prod.yaml up -d --build
+#   sudo ./deploy.sh
 #
 # Only host-level concerns live here (packages, sysctl, firewall, log dir).
 # Everything else belongs in the container image.
@@ -93,7 +93,19 @@ fi
 ln -sf "$XROOTDFS_FUSE3" /usr/local/bin/xrootdfs
 
 # A compose restart policy only survives reboot if this unit is enabled; it
-# restarts containers marked always/unless-stopped at boot.
+# restarts containers marked always/unless-stopped at boot. Stock, it runs
+# before the /service/shire NFS mount is up, so the containers fail to start;
+# the drop-in orders it after the mount and the xrootdfs FUSE units.
+RESTART_DROPIN_DIR=/etc/systemd/system/podman-restart.service.d
+RESTART_DROPIN="$RESTART_DROPIN_DIR/idac-dtn.conf"
+if cmp -s "$REPO_DIR/systemd/podman-restart-idac-dtn.conf" "$RESTART_DROPIN"; then
+    echo "  ok   $RESTART_DROPIN up to date"
+else
+    install -d -m 0755 "$RESTART_DROPIN_DIR"
+    install -m 0644 "$REPO_DIR/systemd/podman-restart-idac-dtn.conf" "$RESTART_DROPIN"
+    systemctl daemon-reload
+    echo "  set  $RESTART_DROPIN installed"
+fi
 systemctl enable --now podman-restart.service >/dev/null 2>&1 \
     && echo "podman-restart.service enabled" \
     || warn "could not enable podman-restart.service (container won't start at boot)"
@@ -480,5 +492,4 @@ if [ "$WARNINGS" -gt 0 ]; then
 else
     echo "init complete."
 fi
-echo "Next: podman compose -f compose.prod.yaml up -d --build"
-echo "      podman compose -f compose.globus.yaml up -d --build"
+echo "Next: ./deploy.sh"

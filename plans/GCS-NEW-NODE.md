@@ -16,8 +16,10 @@ the container can restore it on future rebuilds.
 
 ### 1. Start the container
 
+Add the new host to the table in `deploy.sh` (`host_compose_files`), then:
+
 ```bash
-podman compose -f compose.globus.yaml up -d --build
+./deploy.sh
 ```
 
 The container will stay running (systemd inside keeps it alive), but the
@@ -87,7 +89,7 @@ ls -la /service/shire/globus/node-HOSTNAME.json
 Rebuild the container to confirm the boot service restores the node:
 
 ```bash
-podman compose -f compose.globus.yaml up -d --build
+./deploy.sh
 
 # Wait a few seconds for the boot service, then verify
 sleep 5

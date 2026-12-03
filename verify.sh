@@ -140,6 +140,19 @@ else
     warn "restart policy: ${RESTART:-unknown} (expected always or unless-stopped)"
 fi
 
+# The restart policy only applies at boot via podman-restart.service, and only
+# works if that unit waits for the NFS mount the containers bind-mount from.
+if systemctl is-enabled --quiet podman-restart.service 2>/dev/null; then
+    pass "podman-restart.service enabled"
+else
+    fail "podman-restart.service not enabled (containers won't start at boot)"
+fi
+if systemctl show -p RequiresMountsFor --value podman-restart.service 2>/dev/null | grep -qw /service/shire; then
+    pass "podman-restart.service waits for /service/shire"
+else
+    fail "podman-restart.service does not wait for /service/shire (re-run init.sh)"
+fi
+
 # Container using host networking
 NET=$(podman inspect "$CONTAINER" --format '{{.HostConfig.NetworkMode}}' 2>/dev/null)
 if [ "$NET" = "host" ]; then
