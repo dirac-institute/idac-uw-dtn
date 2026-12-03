@@ -3,7 +3,7 @@
 #
 #   git clone <this repo> && cd idac-uw-dtn
 #   sudo ./init.sh
-#   podman compose -f compose.prod.yaml up -d --build
+#   sudo ./deploy.sh
 #
 # Only host-level concerns live here (packages, sysctl, firewall, log dir).
 # Everything else belongs in the container image.
@@ -497,5 +497,4 @@ if [ "$WARNINGS" -gt 0 ]; then
 else
     echo "init complete."
 fi
-echo "Next: podman compose -f compose.prod.yaml up -d --build"
-echo "      podman compose -f compose.globus.yaml up -d --build"
+echo "Next: ./deploy.sh"

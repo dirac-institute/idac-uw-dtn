@@ -6,10 +6,14 @@ Target: stock Rocky 9 VM with the `/service/shire` NFS mount already in fstab.
 git clone <this repo> /root/idac-uw-dtn
 cd /root/idac-uw-dtn
 sudo ./init.sh
-sudo podman compose -f compose.prod.yaml build
-sudo podman compose -f compose.prod.yaml up -d
+sudo ./deploy.sh
 sudo bash verify.sh
 ```
+
+`deploy.sh` is the same command on every host; it decides which compose files
+this host runs (see "Which hosts run what" below), builds the images, and
+recreates the containers. With arguments it passes them through to
+`podman compose` with the right files, e.g. `./deploy.sh ps`, `./deploy.sh logs -f`.
 
 `verify.sh` exits 0 when the deployment is good.
 
@@ -18,6 +22,8 @@ sudo bash verify.sh
 | File | Role |
 |---|---|
 | `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall, the `astro-dtn` service account, log dirs, logrotate, secret preflight. Idempotent. |
+| `deploy.sh` | The deploy command for every host. Holds the host → compose-file table, checks `.env` and the NFS mount, then `up -d --build --force-recreate`. Warns about leftover containers this host no longer runs. |
+| `systemd/podman-restart-idac-dtn.conf` | Drop-in that makes `podman-restart.service` wait for `/service/shire` and the xrootdfs mounts, so containers actually come back after a reboot. Installed by `init.sh`. |
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
@@ -54,10 +60,42 @@ on every VM. The current InCommon cert's SANs already cover rohan1–rohan5.
 `/etc/xrootd/xrootd-rohan.cfg`, and the instance name stays `-n rohan`, matching
 the bare-metal `xrootd@rohan` unit.
 
+## Which hosts run what
+
+The fleet is not uniform, and `deploy.sh` is the one place that says so:
+
+| Host | Compose files |
+|---|---|
+| rohan1 | `compose.prod.yaml` (xrootd proxy) + `compose.globus.yaml` (GCS) |
+| rohan2, rohan3 | `compose.globus.yaml` only |
+
+To change what a host runs, edit `host_compose_files` in `deploy.sh` and re-run
+it on that host. A service dropped from a host is not removed for you;
+`deploy.sh` prints the `podman rm -f` to run (and exits 2) so it doesn't keep
+coming back at boot. Avoid `podman compose -f ...` by hand: that is how a host
+ends up running something the table doesn't say (e.g. the proxy on rohan2),
+and because boot restarts whatever containers exist, the mistake then
+survives every reboot.
+
+Why `--force-recreate`: podman-compose recreates a container only when the
+compose YAML changes. The xrootd config is baked into the image, so a plain
+`up -d --build` after a config change builds the new image and keeps running
+the old one.
+
 ## Boot persistence
 
-`restart: unless-stopped` only survives reboot if `podman-restart.service` is
-enabled, which `init.sh` does.
+At boot, `podman-restart.service` starts every container that exists with
+`restart: unless-stopped` (or `always`), unless an operator stopped it. It
+works from the containers that exist, not from the compose files, so a reboot
+brings back whatever `deploy.sh` last created. After `./deploy.sh down`,
+nothing starts at boot until the next deploy.
+
+The stock unit waits only for `network-online.target`, which arrives before
+the `/service/shire` NFS mount, so at boot it used to fail with
+`cannot stat /service/shire/...` and nothing retried. `init.sh` installs
+`systemd/podman-restart-idac-dtn.conf` as a drop-in adding
+`RequiresMountsFor=/service/shire` and ordering it after the xrootdfs units.
+`verify.sh` checks that both are in effect.
 
 ## Per-host configuration: `.env`
 
@@ -82,7 +120,8 @@ it writes `.env` next to itself.
 
 The secrets already live on the shared NFS path and the certificate SANs already
 cover the fleet, so the commands above are the whole procedure — `init.sh`
-handles the one per-host value for you.
+handles the one per-host value for you. A host not yet in `deploy.sh`'s table
+needs an entry first; `deploy.sh` refuses to run on an unknown host.
 
 Two things to confirm on a new VM, because `init.sh` warns rather than fails:
 
