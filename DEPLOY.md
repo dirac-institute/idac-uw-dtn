@@ -12,8 +12,10 @@ sudo bash verify.sh
 
 `deploy.sh` is the same command on every host; it decides which compose files
 this host runs (see "Which hosts run what" below), builds the images, and
-recreates the containers. With arguments it passes them through to
-`podman compose` with the right files, e.g. `./deploy.sh ps`, `./deploy.sh logs -f`.
+recreates the containers. Flags are passed on to `podman compose up`
+(`./deploy.sh --no-cache`, `./deploy.sh --pull`); any other subcommand is passed
+through with the right files (`./deploy.sh ps`, `./deploy.sh logs -f`,
+`./deploy.sh down`).
 
 `verify.sh` exits 0 when the deployment is good.
 
@@ -22,7 +24,7 @@ recreates the containers. With arguments it passes them through to
 | File | Role |
 |---|---|
 | `init.sh` | Host-level only: podman + podman-compose, ESnet sysctl tuning, firewall, the `astro-dtn` service account, log dirs, logrotate, secret preflight. Idempotent. |
-| `deploy.sh` | The deploy command for every host. Holds the host → compose-file table, checks `.env` and the NFS mount, then `up -d --build --force-recreate`. Warns about leftover containers this host no longer runs. |
+| `deploy.sh` | The deploy command for every host. Holds the host → compose-file table, checks `.env`, then `up -d --build --force-recreate`. |
 | `systemd/podman-restart-idac-dtn.conf` | Drop-in that makes `podman-restart.service` wait for `/service/shire` and the xrootdfs mounts, so containers actually come back after a reboot. Installed by `init.sh`. |
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
 | `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
@@ -71,8 +73,7 @@ The fleet is not uniform, and `deploy.sh` is the one place that says so:
 
 To change what a host runs, edit `host_compose_files` in `deploy.sh` and re-run
 it on that host. A service dropped from a host is not removed for you;
-`deploy.sh` prints the `podman rm -f` to run (and exits 2) so it doesn't keep
-coming back at boot. Avoid `podman compose -f ...` by hand: that is how a host
+`podman rm -f` it, or it keeps coming back at boot. Avoid `podman compose -f ...` by hand: that is how a host
 ends up running something the table doesn't say (e.g. the proxy on rohan2),
 and because boot restarts whatever containers exist, the mistake then
 survives every reboot.

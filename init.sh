@@ -109,11 +109,6 @@ fi
 systemctl enable --now podman-restart.service >/dev/null 2>&1 \
     && echo "podman-restart.service enabled" \
     || warn "could not enable podman-restart.service (container won't start at boot)"
-if systemctl show -p RequiresMountsFor --value podman-restart.service | grep -qw /service/shire; then
-    echo "  ok   podman-restart.service waits for /service/shire"
-else
-    warn "podman-restart.service does not wait for /service/shire (containers may fail at boot)"
-fi
 
 echo
 echo "== Network tuning =="
