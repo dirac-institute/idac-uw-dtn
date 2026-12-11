@@ -1,0 +1,59 @@
+2026-12-11  Remove xrootd TPC per-copy logs on rohan1 (issue #13)
+-------------------------------------------------------------
+;:
+;: STATUS: procedure written, NOT YET RUN.  Whoever runs it: add the date
+;: and your initials to the title line, and the counts you saw below.
+;:
+;: Problem
+;: -------
+;: prod/xrdcp-tpc.sh (the program xrootd runs for each third-party copy)
+;: wrote a debug log per transfer to /var/log/xrootd/xrdcp-tpc_<pid>.log.
+;: /var/log/xrootd is bind-mounted from the host, and logrotate-dtn.conf
+;: only rotates /var/log/xrootd/rohan/, so these files piled up forever
+;: on the host's disk.  Nobody read them.
+;:
+;: Fix
+;: ---
+;: The PR for issue #13 comments out that logging.  Once it is deployed,
+;: no new files appear; this procedure deletes the ones already there.
+;: Only rohan1 runs xrootd today; run it on any other DTN that ran the
+;: old script.
+;:
+;: Needs: root (sudo) on rohan1.  The files are owned by astro-dtn, on
+;: local disk (not the NFS share), so root can delete them.
+
+;: Pre-checks
+;: ----------
+
+;: 1. Deploy the PR first, so the running container no longer creates
+;:    these files.  The container's copy of the script must have the
+;:    logging lines commented out:
+cd /root/idac-uw-dtn
+./deploy.sh ps
+podman exec xrootd-proxy grep -n 'xrdcp-tpc_' /etc/xrootd/xrdcp-tpc.sh
+;: Expected: every matching line starts with '#' (after the line number).
+
+;: 2. See how many files there are and how much space they use:
+find /var/log/xrootd -maxdepth 1 -name 'xrdcp-tpc_*.log' | wc -l
+du -ch /var/log/xrootd/xrdcp-tpc_*.log | tail -1
+;: If the glob is too long for du ("Argument list too long"), use:
+;:   find /var/log/xrootd -maxdepth 1 -name 'xrdcp-tpc_*.log' -printf '%s\n' \
+;:     | awk '{s+=$1} END {printf "%.1f MB\n", s/1e6}'
+
+;: Change
+;: ------
+
+;: 3. Delete them.  -maxdepth 1 keeps find out of /var/log/xrootd/rohan/,
+;:    which holds the real xrootd logs.
+find /var/log/xrootd -maxdepth 1 -name 'xrdcp-tpc_*.log' -delete
+
+;: Post-checks
+;: -----------
+
+;: 4. None left, and the real logs are untouched:
+find /var/log/xrootd -maxdepth 1 -name 'xrdcp-tpc_*.log' | wc -l
+;: Expected: 0
+ls -la /var/log/xrootd/
+
+;: 5. A day or so later, after some TPC traffic, check again: still 0.
+find /var/log/xrootd -maxdepth 1 -name 'xrdcp-tpc_*.log' | wc -l
