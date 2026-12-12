@@ -8,12 +8,19 @@ ARG DTN_GID=2121725455
 ARG DTN_USER=astro-dtn
 
 # OSG 24 repo (same source as production rohan: priority=98, OSG-24 developer
-# GPG key) plus EPEL for voms/gfal2.
+# GPG key) plus EPEL for anything OSG doesn't carry. OSG's priority=98 beats
+# EPEL's default 99, so xrootd itself always comes from OSG.
 RUN dnf install -y epel-release && \
     dnf install -y https://repo.osg-htc.org/osg/24-main/osg-24-main-el9-release-latest.rpm && \
     dnf clean all
 
-# XRootD proxy stack, matching the RPM set installed on rohan.
+# XRootD proxy stack, matching the RPM set installed on rohan, minus gfal2.
+#
+# gfal2 is deliberately not installed (issue #16). It was only used by
+# xroot-adler32.sh for gfal-sum. OSG doesn't ship gfal2, and EPEL now builds
+# gfal2-plugin-xrootd against xrootd 6, which conflicts with OSG's xrootd 5,
+# so the install failed whenever the build cache was cold. xroot-adler32.sh now
+# uses xrdfs (from xrootd-client, OSG) for the same checksum query.
 RUN dnf install -y \
         xrootd \
         xrootd-server \
@@ -23,12 +30,6 @@ RUN dnf install -y \
         osg-ca-certs \
         vo-client \
         voms \
-        gfal2 \
-        gfal2-plugin-file \
-        gfal2-plugin-xrootd \
-        python3-gfal2 \
-        python3-gfal2-util \
-        gfal2-util-scripts \
         openssl \
         && dnf clean all
 
