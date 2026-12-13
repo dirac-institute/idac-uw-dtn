@@ -27,7 +27,8 @@ through with the right files (`./deploy.sh ps`, `./deploy.sh logs -f`,
 | `deploy.sh` | The deploy command for every host. Holds the host → compose-file table, checks `.env`, then `up -d --build --force-recreate`. |
 | `systemd/podman-restart-idac-dtn.conf` | Drop-in that makes `podman-restart.service` wait for `/service/shire` and the xrootdfs mounts, so containers actually come back after a reboot. Installed by `init.sh`. |
 | `Dockerfile.prod` | Rocky 9 + OSG 24 repo, xrootd 5.9.6 and the same RPM set as bare-metal rohan. No secrets baked in. |
-| `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host. |
+| `compose.prod.yaml` | One service, `network_mode: host`, secrets bind-mounted read-only from `/service/shire`, logs bind-mounted to the host and copied to `podman logs` (journald). |
+| `prod/run-xrootd.sh` | Container entrypoint: starts xrootd and copies its main log to stdout for `podman logs`. |
 | `prod/xrootd-rohan.cfg` | The production proxy config (TLS, GSI/VOMS, HTTP, TPC, macaroons, adler32). |
 | `verify.sh` | 25 post-deploy checks, including a write round-trip to shire. `--gsi-write` adds 4 more that drive a full client-to-backend write. |
 | `SECRETS.md` | What must exist on `/service/shire` and how to put it there. |
@@ -61,6 +62,22 @@ on every VM. The current InCommon cert's SANs already cover rohan1–rohan5.
 **Config filename.** Inside the container the config stays at
 `/etc/xrootd/xrootd-rohan.cfg`, and the instance name stays `-n rohan`, matching
 the bare-metal `xrootd@rohan` unit.
+
+**Logs: a file on the host, and a copy in `podman logs`.** xrootd writes its
+main log to `/var/log/xrootd/rohan/xrootd.log` on the host (`-n rohan` adds the
+`rohan/`). That file is the full record: it survives container replacement,
+fail2ban's xrootd jail reads it, and `logrotate-dtn.conf` rotates it.
+`prod/run-xrootd.sh`, the container's entrypoint, also copies it to the
+container's stdout from the moment the container starts, so
+
+```bash
+podman logs -f xrootd-proxy        # or: ./deploy.sh logs -f
+```
+
+shows the main xrootd log, startup included. `compose.prod.yaml` sends that copy
+to journald, which caps its size; `journalctl CONTAINER_NAME=xrootd-proxy` also
+shows earlier containers' output. For anything older, or for rotated logs, read
+the files under `/var/log/xrootd/rohan/`.
 
 ## Which hosts run what
 
