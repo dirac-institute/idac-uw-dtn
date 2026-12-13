@@ -33,6 +33,15 @@ services:
     user: "${DTN_UID:-1725455}:${DTN_GID:-2121725455}"
     labels:
       idac.service: xrootd-proxy
+    # Where `podman logs xrootd-proxy` reads from. The container's stdout is a
+    # copy of the main xrootd log (prod/run-xrootd.sh); the file under
+    # /var/log/xrootd/rohan/ stays the full record that fail2ban and logrotate
+    # use. journald (podman's default on Rocky) caps the copy's size with its
+    # own disk limits, so it doesn't grow without bound beside the file.
+    # podman logs shows the current container only;
+    # `journalctl CONTAINER_NAME=xrootd-proxy` also shows earlier ones.
+    logging:
+      driver: journald
     volumes:
       # Host certificate and key. Defaults to the fleet-wide InCommon IGTF cert
       # (SANs cover rohan1..rohan5); point XROOTD_CERT_DIR at a per-host
